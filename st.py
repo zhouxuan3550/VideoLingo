@@ -1,5 +1,13 @@
+import warnings
+
 import streamlit as st
 import os, sys, time
+
+warnings.filterwarnings(
+    "ignore",
+    message="Torchaudio's I/O functions now support per-call backend dispatch.*",
+    category=UserWarning,
+)
 from core.st_utils.imports_and_utils import *
 from core.st_utils.task_runner import TaskRunner
 from core import *
@@ -8,6 +16,12 @@ from core import *
 current_dir = os.path.dirname(os.path.abspath(__file__))
 os.environ["PATH"] += os.pathsep + current_dir
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv(os.path.join(current_dir, ".env"))
+except ImportError:
+    pass
 
 st.set_page_config(page_title="VideoLingo", page_icon="docs/logo.svg")
 
@@ -157,11 +171,44 @@ def text_processing_section():
         else:
             if load_key("burn_subtitles"):
                 st.video(SUB_VIDEO)
-            download_subtitle_zip_button(text=t("Download All Srt Files"))
-
-            if st.button(t("Archive to 'history'"), key="cleanup_in_text_processing"):
-                cleanup()
-                st.rerun()
+                action_cols = st.columns(3)
+                with action_cols[0]:
+                    download_file_button(
+                        SUB_VIDEO,
+                        text=t("Download Subtitle Video"),
+                        key="download_subtitle_video",
+                        use_container_width=True,
+                    )
+                with action_cols[1]:
+                    download_subtitle_zip_button(
+                        text=t("Download All Srt Files"),
+                        key="download_subtitle_zip",
+                        use_container_width=True,
+                    )
+                with action_cols[2]:
+                    if st.button(
+                        t("Archive to 'history'"),
+                        key="cleanup_in_text_processing",
+                        use_container_width=True,
+                    ):
+                        cleanup()
+                        st.rerun()
+            else:
+                action_cols = st.columns(2)
+                with action_cols[0]:
+                    download_subtitle_zip_button(
+                        text=t("Download All Srt Files"),
+                        key="download_subtitle_zip",
+                        use_container_width=True,
+                    )
+                with action_cols[1]:
+                    if st.button(
+                        t("Archive to 'history'"),
+                        key="cleanup_in_text_processing",
+                        use_container_width=True,
+                    ):
+                        cleanup()
+                        st.rerun()
             return True
 
 
@@ -224,12 +271,48 @@ def audio_processing_section():
             )
             if load_key("burn_subtitles"):
                 st.video(DUB_VIDEO)
-            if st.button(t("Delete dubbing files"), key="delete_dubbing_files"):
-                delete_dubbing_files()
-                st.rerun()
-            if st.button(t("Archive to 'history'"), key="cleanup_in_audio_processing"):
-                cleanup()
-                st.rerun()
+                action_cols = st.columns(3)
+                with action_cols[0]:
+                    download_file_button(
+                        DUB_VIDEO,
+                        text=t("Download Dubbed Video"),
+                        key="download_dubbed_video",
+                        use_container_width=True,
+                    )
+                with action_cols[1]:
+                    if st.button(
+                        t("Delete dubbing files"),
+                        key="delete_dubbing_files",
+                        use_container_width=True,
+                    ):
+                        delete_dubbing_files()
+                        st.rerun()
+                with action_cols[2]:
+                    if st.button(
+                        t("Archive to 'history'"),
+                        key="cleanup_in_audio_processing",
+                        use_container_width=True,
+                    ):
+                        cleanup()
+                        st.rerun()
+            else:
+                action_cols = st.columns(2)
+                with action_cols[0]:
+                    if st.button(
+                        t("Delete dubbing files"),
+                        key="delete_dubbing_files",
+                        use_container_width=True,
+                    ):
+                        delete_dubbing_files()
+                        st.rerun()
+                with action_cols[1]:
+                    if st.button(
+                        t("Archive to 'history'"),
+                        key="cleanup_in_audio_processing",
+                        use_container_width=True,
+                    ):
+                        cleanup()
+                        st.rerun()
 
 
 # ─── Main ───

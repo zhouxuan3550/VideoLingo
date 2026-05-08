@@ -1,5 +1,8 @@
-from ruamel.yaml import YAML
+import os
+import shutil
 import threading
+
+from ruamel.yaml import YAML
 
 CONFIG_PATH = 'config.yaml'
 lock = threading.Lock()
@@ -10,6 +13,25 @@ yaml.preserve_quotes = True
 # -----------------------
 # load & update config
 # -----------------------
+
+def get_ffmpeg_executable():
+    # ------------
+    # FFMPEG_PATH (e.g. from .env or shell) overrides config.yaml ffmpeg_path, then PATH.
+    # ------------
+    env_p = os.environ.get('FFMPEG_PATH', '').strip()
+    if env_p and os.path.isfile(env_p) and os.access(env_p, os.X_OK):
+        return os.path.abspath(env_p)
+    try:
+        cfg_p = load_key('ffmpeg_path')
+        if isinstance(cfg_p, str) and cfg_p.strip():
+            p = cfg_p.strip()
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                return os.path.abspath(p)
+    except KeyError:
+        pass
+    found = shutil.which('ffmpeg')
+    return found if found else 'ffmpeg'
+
 
 def load_key(key):
     with lock:

@@ -4,6 +4,74 @@ from translations.translations import translate as t
 from translations.translations import DISPLAY_LANGUAGES
 from core.utils import *
 
+LLM_PROVIDER_PRESETS = {
+    "custom": {
+        "label": "Custom / OpenAI-Compatible",
+        "base_url": None,
+        "suggested_models": [],
+        "llm_support_json": None,
+        "matchers": [],
+    },
+    "deepseek": {
+        "label": "DeepSeek",
+        "base_url": "https://api.deepseek.com/v1",
+        "suggested_models": [
+            "deepseek-v4-flash",
+            "deepseek-v4-pro",
+            "deepseek-chat",
+            "deepseek-reasoner",
+        ],
+        "llm_support_json": True,
+        "matchers": ["api.deepseek.com"],
+    },
+    "zhipu": {
+        "label": "Zhipu AI",
+        "base_url": "https://open.bigmodel.cn/api/paas/v4/",
+        "suggested_models": [
+            "glm-4.7",
+            "glm-4.7-flash",
+            "glm-4.7-flashx",
+            "glm-4.6",
+            "glm-4.5-air",
+        ],
+        "llm_support_json": True,
+        "matchers": ["open.bigmodel.cn/api/paas/v4", "open.bigmodel.cn/api/coding/paas/v4"],
+    },
+    "siliconflow": {
+        "label": "SiliconFlow",
+        "base_url": "https://api.siliconflow.cn/v1",
+        "suggested_models": [
+            "Qwen/Qwen2.5-72B-Instruct",
+            "deepseek-ai/DeepSeek-V3",
+            "THUDM/glm-4-9b-chat",
+        ],
+        "llm_support_json": True,
+        "matchers": ["api.siliconflow.cn"],
+    },
+    "openai": {
+        "label": "OpenAI",
+        "base_url": "https://api.openai.com/v1",
+        "suggested_models": [
+            "gpt-4.1",
+            "gpt-4.1-mini",
+            "gpt-4.1-nano",
+        ],
+        "llm_support_json": True,
+        "matchers": ["api.openai.com"],
+    },
+    "xiaomi_mimo": {
+        "label": "Xiaomi MiMo",
+        "base_url": "https://api.xiaomimimo.com/v1",
+        "suggested_models": [
+            "xiaomi/mimo-v2-flash",
+            "xiaomi/mimo-v2-pro",
+            "xiaomi/mimo-v2-omni",
+        ],
+        "llm_support_json": True,
+        "matchers": ["api.xiaomimimo.com"],
+    },
+}
+
 
 def config_input(label, key, help=None, placeholder=None):
     """Generic config input handler"""
@@ -13,23 +81,57 @@ def config_input(label, key, help=None, placeholder=None):
     return val
 
 
+def _normalize_base_url(base_url):
+    """Normalize provider base_url for compatible SDK usage."""
+    if not base_url:
+        return ""
+    url = base_url.strip().rstrip("/")
+    lower_url = url.lower()
+    if "ark" in lower_url:
+        return "https://ark.cn-beijing.volces.com/api/v3"
+    return url
+
+
+def _guess_provider_preset(base_url):
+    """Guess preset from current base_url so the selectbox reflects existing config."""
+    normalized = _normalize_base_url(base_url).lower()
+    for provider_key, provider in LLM_PROVIDER_PRESETS.items():
+        if provider_key == "custom":
+            continue
+        if any(matcher in normalized for matcher in provider["matchers"]):
+            return provider_key
+    return "custom"
+
+
 def _fetch_model_list(base_url, api_key):
     """Fetch available models from OpenAI-compatible /v1/models endpoint."""
     if not api_key or not base_url:
         return []
-    url = base_url.rstrip("/")
-    if not url.endswith("/v1"):
-        url += "/v1"
-    url += "/models"
-    try:
-        resp = requests.get(
-            url, headers={"Authorization": f"Bearer {api_key}"}, timeout=10
-        )
-        resp.raise_for_status()
-        data = resp.json().get("data", [])
-        return sorted([m["id"] for m in data if "id" in m])
-    except Exception:
-        return []
+    normalized = _normalize_base_url(base_url)
+    candidate_urls = []
+    if normalized.endswith("/v1"):
+        candidate_urls.append(normalized + "/models")
+    else:
+        candidate_urls.append(normalized + "/v1/models")
+        candidate_urls.append(normalized + "/models")
+
+    seen = set()
+    for url in candidate_urls:
+        if url in seen:
+            continue
+        seen.add(url)
+        try:
+            resp = requests.get(
+                url, headers={"Authorization": f"Bearer {api_key}"}, timeout=10
+            )
+            resp.raise_for_status()
+            data = resp.json().get("data", [])
+            models = sorted([m["id"] for m in data if "id" in m])
+            if models:
+                return models
+        except Exception:
+            continue
+    return []
 
 
 def _search_models(search_term, **kwargs):
@@ -61,16 +163,95 @@ def page_setting():
         update_key("display_language", DISPLAY_LANGUAGES[display_language])
         st.rerun()
 
-    # with st.expander(t("Youtube Settings"), expanded=True):
-    #     config_input(t("Cookies Path"), "youtube.cookies_path")
+    with st.expander(t("Youtube Settings"), expanded=False):
+        st.caption(
+            t("Use a cookies file or import cookies from a local browser when YouTube asks for sign-in.")
+        )
+        config_input(t("Cookies Path"), "youtube.cookies_path")
+        config_input(
+            t("Cookies Browser Profile"),
+            "youtube.cookies_browser_profile",
+            help=t("Optional: set this if your YouTube login is stored in a non-default browser profile, for example `Profile 1`."),
+            placeholder="Default / Profile 1",
+        )
+
+        browser_options = [
+            "auto",
+            "none",
+            "safari",
+            "chrome",
+            "edge",
+            "brave",
+            "firefox",
+            "chromium",
+        ]
+        current_browser = load_key("youtube.cookies_from_browser")
+        if current_browser not in browser_options:
+            current_browser = "auto"
+        selected_browser = st.selectbox(
+            t("Cookies from browser"),
+            options=browser_options,
+            index=browser_options.index(current_browser),
+            format_func=lambda value: {
+                "auto": t("Auto"),
+                "none": t("Disabled"),
+            }.get(value, value.title()),
+        )
+        if selected_browser != load_key("youtube.cookies_from_browser"):
+            update_key("youtube.cookies_from_browser", selected_browser)
+            st.rerun()
 
     with st.expander(t("LLM Configuration"), expanded=True):
+        current_provider = _guess_provider_preset(load_key("api.base_url"))
+        provider_options = list(LLM_PROVIDER_PRESETS.keys())
+        selected_provider = st.selectbox(
+            t("LLM Provider"),
+            options=provider_options,
+            index=provider_options.index(current_provider),
+            format_func=lambda key: LLM_PROVIDER_PRESETS[key]["label"],
+            help=t("Choose a preset provider to auto-fill Base URL and suggested models"),
+        )
+        selected_provider_config = LLM_PROVIDER_PRESETS[selected_provider]
+
+        if (
+            selected_provider != "custom"
+            and selected_provider != current_provider
+        ):
+            update_key("api.base_url", selected_provider_config["base_url"])
+            if selected_provider_config["suggested_models"]:
+                st.session_state["_model_list"] = selected_provider_config[
+                    "suggested_models"
+                ]
+                update_key("api.model", selected_provider_config["suggested_models"][0])
+            if (
+                selected_provider_config["llm_support_json"] is not None
+                and selected_provider_config["llm_support_json"]
+                != load_key("api.llm_support_json")
+            ):
+                update_key(
+                    "api.llm_support_json",
+                    selected_provider_config["llm_support_json"],
+                )
+            st.rerun()
+
         config_input(t("API_KEY"), "api.key", placeholder=t("Enter your API key"))
         config_input(
             t("BASE_URL"),
             "api.base_url",
             help=t("Openai format, will add /v1/chat/completions automatically"),
         )
+        if selected_provider_config["suggested_models"]:
+            st.caption(
+                t("Suggested models: {models}").replace(
+                    "{models}", ", ".join(selected_provider_config["suggested_models"])
+                )
+            )
+            preset_state_key = "_model_list_provider"
+            if st.session_state.get(preset_state_key) != selected_provider:
+                st.session_state["_model_list"] = selected_provider_config[
+                    "suggested_models"
+                ]
+                st.session_state[preset_state_key] = selected_provider
 
         # Try to use searchbox for model selection, fall back to text_input
         try:
@@ -85,6 +266,7 @@ def page_setting():
                         load_key("api.base_url"), load_key("api.key")
                     )
                     st.session_state["_model_list"] = models
+                    st.session_state["_model_list_provider"] = selected_provider
                     if models:
                         # Update searchbox internal state directly so dropdown shows options
                         sb_key = "model_searchbox"
@@ -230,6 +412,7 @@ def page_setting():
         tts_methods = [
             "azure_tts",
             "openai_tts",
+            "doubao_tts",
             "fish_tts",
             "sf_fish_tts",
             "edge_tts",
@@ -274,6 +457,19 @@ def page_setting():
         elif select_tts == "openai_tts":
             config_input("302ai API", "openai_tts.api_key")
             config_input(t("OpenAI Voice"), "openai_tts.voice")
+
+        elif select_tts == "doubao_tts":
+            config_input(t("Doubao API Key"), "doubao_tts.api_key")
+            config_input(
+                t("Doubao Resource ID"),
+                "doubao_tts.resource_id",
+                help=t("Usually use seed-tts-2.0 or volc.service_type.10029 from Doubao Speech console"),
+            )
+            config_input(
+                t("Doubao Voice"),
+                "doubao_tts.voice",
+                help=t("Enter the Doubao voice_type, for example zh_female_kailangjiejie_moon_bigtts"),
+            )
 
         elif select_tts == "fish_tts":
             config_input("302ai API", "fish_tts.api_key")

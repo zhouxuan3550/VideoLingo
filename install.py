@@ -48,8 +48,9 @@ def check_ffmpeg():
     console = Console()
 
     try:
-        # Check if ffmpeg is installed
-        subprocess.run(['ffmpeg', '-version'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        from core.utils.config_utils import get_ffmpeg_executable
+        ff = get_ffmpeg_executable()
+        subprocess.run([ff, '-version'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
         console.print(Panel(t("✅ FFmpeg is already installed"), style="green"))
     except (subprocess.CalledProcessError, FileNotFoundError):
         system = platform.system()
@@ -76,7 +77,7 @@ def check_ffmpeg():
 
     # Warn if ffmpeg lacks libmp3lame (common with conda-forge builds)
     try:
-        result = subprocess.run(['ffmpeg', '-encoders'], capture_output=True, text=True, timeout=10)
+        result = subprocess.run([ff, '-encoders'], capture_output=True, text=True, timeout=10)
         if 'libmp3lame' not in result.stdout:
             console.print(Panel.fit(
                 "⚠️ Your ffmpeg does not include [bold]libmp3lame[/bold] (MP3 encoder).\n"
@@ -89,6 +90,25 @@ def check_ffmpeg():
                     else "sudo apt install ffmpeg"
                 ) + "[/bold cyan]",
                 style="yellow"
+            ))
+    except Exception:
+        pass
+
+    try:
+        from core.asr_backend.audio_preprocess import resolve_ffmpeg_for_subtitle_burn
+        if resolve_ffmpeg_for_subtitle_burn() is None:
+            console.print(Panel.fit(
+                "⚠️ Your ffmpeg has [bold]no subtitles filter[/bold] (needs libass).\n"
+                "Burning subtitles into video will fail until you use a full ffmpeg build.\n\n"
+                "[bold cyan]" + (
+                    "winget install Gyan.FFmpeg  (put bin first in PATH)"
+                    if platform.system() == "Windows"
+                    else "brew install ffmpeg  (ensure it is first in PATH, not a minimal copy)"
+                    if platform.system() == "Darwin"
+                    else "sudo apt install ffmpeg  (or your distro’s full ffmpeg package)"
+                ) + "[/bold cyan]\n\n"
+                "Check: [bold]ffmpeg -filters | grep subtitles[/bold]",
+                style="yellow",
             ))
     except Exception:
         pass

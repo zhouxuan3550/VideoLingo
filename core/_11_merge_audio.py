@@ -1,6 +1,8 @@
 import os
-import pandas as pd
 import subprocess
+
+import numpy as np
+import pandas as pd
 from pydub import AudioSegment
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
 from rich.console import Console
@@ -13,13 +15,20 @@ DUB_VOCAL_FILE = 'output/dub.mp3'
 DUB_SUB_FILE = 'output/dub.srt'
 OUTPUT_FILE_TEMPLATE = f"{_AUDIO_SEGS_DIR}/{{}}.wav"
 
+
+def _eval_excel_cell(val):
+    if isinstance(val, str):
+        return eval(val, {"__builtins__": __builtins__, "np": np})
+    return val
+
+
 def load_and_flatten_data(excel_file):
     """Load and flatten Excel data"""
     df = pd.read_excel(excel_file)
-    lines = [eval(line) if isinstance(line, str) else line for line in df['lines'].tolist()]
+    lines = [_eval_excel_cell(line) for line in df['lines'].tolist()]
     lines = [item for sublist in lines for item in sublist]
     
-    new_sub_times = [eval(time) if isinstance(time, str) else time for time in df['new_sub_times'].tolist()]
+    new_sub_times = [_eval_excel_cell(time) for time in df['new_sub_times'].tolist()]
     new_sub_times = [item for sublist in new_sub_times for item in sublist]
     
     return df, lines, new_sub_times
@@ -29,7 +38,7 @@ def get_audio_files(df):
     audios = []
     for index, row in df.iterrows():
         number = row['number']
-        line_count = len(eval(row['lines']) if isinstance(row['lines'], str) else row['lines'])
+        line_count = len(_eval_excel_cell(row['lines']))
         for line_index in range(line_count):
             temp_file = OUTPUT_FILE_TEMPLATE.format(f"{number}_{line_index}")
             audios.append(temp_file)
@@ -39,7 +48,7 @@ def process_audio_segment(audio_file):
     """Process a single audio segment with MP3 compression"""
     temp_file = f"{audio_file}_temp.mp3"
     ffmpeg_cmd = [
-        'ffmpeg', '-y',
+        get_ffmpeg_executable(), '-y',
         '-i', audio_file,
         '-ar', '16000',
         '-ac', '1',

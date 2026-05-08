@@ -14,6 +14,25 @@ from core.utils.decorator import except_handler
 LOCK = Lock()
 GPT_LOG_FOLDER = 'output/gpt_log'
 
+
+def _normalize_base_url(base_url):
+    if not base_url:
+        return ""
+
+    normalized = base_url.strip().rstrip("/")
+    lower_url = normalized.lower()
+
+    if 'ark' in lower_url:
+        return "https://ark.cn-beijing.volces.com/api/v3"  # huoshan base url
+
+    if "open.bigmodel.cn/api/paas/v4" in lower_url or "open.bigmodel.cn/api/coding/paas/v4" in lower_url:
+        return normalized
+
+    if 'v1' not in lower_url:
+        return normalized + '/v1'
+
+    return normalized
+
 def _save_cache(model, prompt, resp_content, resp_type, resp, message=None, log_title="default"):
     with LOCK:
         logs = []
@@ -51,11 +70,7 @@ def ask_gpt(prompt, resp_type=None, valid_def=None, log_title="default"):
         return cached
 
     model = load_key("api.model")
-    base_url = load_key("api.base_url")
-    if 'ark' in base_url:
-        base_url = "https://ark.cn-beijing.volces.com/api/v3" # huoshan base url
-    elif 'v1' not in base_url:
-        base_url = base_url.strip('/') + '/v1'
+    base_url = _normalize_base_url(load_key("api.base_url"))
     client = OpenAI(api_key=load_key("api.key"), base_url=base_url)
     response_format = {"type": "json_object"} if resp_type == "json" and load_key("api.llm_support_json") else None
 

@@ -1,4 +1,6 @@
+import os
 import platform
+import shutil
 import subprocess
 
 import cv2
@@ -6,7 +8,11 @@ import numpy as np
 from rich.console import Console
 
 from core._1_ytdlp import find_video_files
-from core.asr_backend.audio_preprocess import normalize_audio_volume
+from core.asr_backend.audio_preprocess import (
+    normalize_audio_volume,
+    print_ffmpeg_subtitles_filter_help,
+    resolve_ffmpeg_for_subtitle_burn,
+)
 from core.utils import *
 from core.utils.models import *
 
@@ -15,6 +21,17 @@ console = Console()
 DUB_VIDEO = "output/output_dub.mp4"
 DUB_SUB_FILE = 'output/dub.srt'
 DUB_AUDIO = 'output/dub.mp3'
+
+# ------------
+# Same as core/_7_sub_into_vid._subtitles_filter.
+# ------------
+def _subtitles_filter(srt_path, force_style):
+    path = os.path.abspath(srt_path).replace("\\", "/")
+    if os.name == "nt" and len(path) >= 2 and path[1] == ":":
+        path = path[0] + "\\:" + path[2:]
+    inner = force_style.replace("'", "''")
+    return f"subtitles=filename={path}:force_style='{inner}'"
+
 
 TRANS_FONT_SIZE = 17
 TRANS_FONT_NAME = 'Arial'
@@ -46,6 +63,14 @@ def merge_video_audio():
         rprint("[bold green]Placeholder video has been generated.[/bold green]")
         return
 
+    ffmpeg_exe = resolve_ffmpeg_for_subtitle_burn()
+    if not ffmpeg_exe:
+        print_ffmpeg_subtitles_filter_help()
+        exit(1)
+    path_ffmpeg = shutil.which('ffmpeg')
+    if path_ffmpeg and os.path.realpath(ffmpeg_exe) != os.path.realpath(path_ffmpeg):
+        rprint(f"[cyan]Using FFmpeg with subtitles (not default PATH):[/cyan] {ffmpeg_exe}")
+
     # Normalize dub audio
     normalized_dub_audio = 'output/normalized_dub.wav'
     normalize_audio_volume(DUB_AUDIO, normalized_dub_audio)
@@ -57,15 +82,16 @@ def merge_video_audio():
     video.release()
     rprint(f"[bold green]Video resolution: {TARGET_WIDTH}x{TARGET_HEIGHT}[/bold green]")
     
-    subtitle_filter = (
-        f"subtitles={DUB_SUB_FILE}:force_style='FontSize={TRANS_FONT_SIZE},"
-        f"FontName={TRANS_FONT_NAME},PrimaryColour={TRANS_FONT_COLOR},"
-        f"OutlineColour={TRANS_OUTLINE_COLOR},OutlineWidth={TRANS_OUTLINE_WIDTH},"
-        f"BackColour={TRANS_BACK_COLOR},Alignment=2,MarginV=27,BorderStyle=4'"
+    dub_style = (
+        f"FontSize={TRANS_FONT_SIZE},FontName={TRANS_FONT_NAME},"
+        f"PrimaryColour={TRANS_FONT_COLOR},OutlineColour={TRANS_OUTLINE_COLOR},"
+        f"OutlineWidth={TRANS_OUTLINE_WIDTH},BackColour={TRANS_BACK_COLOR},"
+        f"Alignment=2,MarginV=27,BorderStyle=4"
     )
+    subtitle_filter = _subtitles_filter(DUB_SUB_FILE, dub_style)
     
     cmd = [
-        'ffmpeg', '-y', '-i', VIDEO_FILE, '-i', background_file, '-i', normalized_dub_audio,
+        ffmpeg_exe, '-y', '-i', VIDEO_FILE, '-i', background_file, '-i', normalized_dub_audio,
         '-filter_complex',
         f'[0:v]scale={TARGET_WIDTH}:{TARGET_HEIGHT}:force_original_aspect_ratio=decrease,'
         f'pad={TARGET_WIDTH}:{TARGET_HEIGHT}:(ow-iw)/2:(oh-ih)/2,'

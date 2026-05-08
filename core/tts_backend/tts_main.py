@@ -13,6 +13,7 @@ from core.tts_backend.sf_cosyvoice2 import cosyvoice_tts_for_videolingo
 from core.tts_backend.custom_tts import custom_tts
 from core.prompts import get_correct_text_prompt
 from core.tts_backend._302_f5tts import f5_tts_for_videolingo
+from core.tts_backend.doubao_tts import doubao_tts
 from core.utils import *
 
 def clean_text_for_tts(text):
@@ -38,6 +39,11 @@ def tts_main(text, save_as, number, task_df):
     
     print(f"Generating <{text}...>")
     TTS_METHOD = load_key("tts_method")
+    print(f"Using TTS method: {TTS_METHOD}")
+
+    def _cleanup_failed_output():
+        if os.path.exists(save_as):
+            os.remove(save_as)
     
     max_retries = 3
     for attempt in range(max_retries):
@@ -64,14 +70,15 @@ def tts_main(text, save_as, number, task_df):
                 cosyvoice_tts_for_videolingo(text, save_as, number, task_df)
             elif TTS_METHOD == 'f5tts':
                 f5_tts_for_videolingo(text, save_as, number, task_df)
+            elif TTS_METHOD == 'doubao_tts':
+                doubao_tts(text, save_as)
                 
             # Check generated audio duration
             duration = get_audio_duration(save_as)
             if duration > 0:
                 break
             else:
-                if os.path.exists(save_as):
-                    os.remove(save_as)
+                _cleanup_failed_output()
                 if attempt == max_retries - 1:
                     print(f"Warning: Generated audio duration is 0 for text: {text}")
                     # Create silent audio file
@@ -80,6 +87,7 @@ def tts_main(text, save_as, number, task_df):
                     return
                 print(f"Attempt {attempt + 1} failed, retrying...")
         except Exception as e:
+            _cleanup_failed_output()
             if attempt == max_retries - 1:
                 raise Exception(f"Failed to generate audio after {max_retries} attempts: {str(e)}")
             print(f"Attempt {attempt + 1} failed, retrying...")

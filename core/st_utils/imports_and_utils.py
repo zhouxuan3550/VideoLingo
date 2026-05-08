@@ -1,11 +1,16 @@
 import os
 import streamlit as st
 import io, zipfile
+import mimetypes
 from core.st_utils.download_video_section import download_video_section
 from core.st_utils.sidebar_setting import page_setting
 from translations.translations import translate as t
 
-def download_subtitle_zip_button(text: str):
+def download_subtitle_zip_button(
+    text: str,
+    key: str | None = None,
+    use_container_width: bool | None = None,
+):
     zip_buffer = io.BytesIO()
     output_dir = "output"
     
@@ -18,12 +23,44 @@ def download_subtitle_zip_button(text: str):
     
     zip_buffer.seek(0)
     
-    st.download_button(
+    button_kwargs = dict(
         label=text,
         data=zip_buffer,
         file_name="subtitles.zip",
-        mime="application/zip"
+        mime="application/zip",
     )
+    if key is not None:
+        button_kwargs["key"] = key
+    if use_container_width is not None:
+        button_kwargs["use_container_width"] = use_container_width
+
+    st.download_button(**button_kwargs)
+
+
+def download_file_button(
+    file_path: str,
+    text: str,
+    key: str | None = None,
+    use_container_width: bool | None = None,
+):
+    if not os.path.exists(file_path):
+        return False
+
+    mime_type, _ = mimetypes.guess_type(file_path)
+    with open(file_path, "rb") as file:
+        button_kwargs = dict(
+            label=text,
+            data=file.read(),
+            file_name=os.path.basename(file_path),
+            mime=mime_type or "application/octet-stream",
+        )
+        if key is not None:
+            button_kwargs["key"] = key
+        if use_container_width is not None:
+            button_kwargs["use_container_width"] = use_container_width
+
+        st.download_button(**button_kwargs)
+    return True
 
 # st.markdown
 give_star_button = """
