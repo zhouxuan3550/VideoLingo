@@ -1,19 +1,29 @@
 from core.utils import *
-from core.asr_backend.demucs_vl import demucs_audio
 from core.asr_backend.audio_preprocess import process_transcription, convert_video_to_audio, split_audio, save_results, normalize_audio_volume
 from core._1_ytdlp import find_video_files
 from core.utils.models import *
 
 @check_file_exists(_2_CLEANED_CHUNKS)
-def transcribe():
+def transcribe(task_context=None):
     # 1. video to audio
     video_file = find_video_files()
     convert_video_to_audio(video_file)
 
     # 2. Demucs vocal separation:
     if load_key("demucs"):
-        demucs_audio()
-        vocal_audio = normalize_audio_volume(_VOCAL_AUDIO_FILE, _VOCAL_AUDIO_FILE, format="mp3")
+        try:
+            from core.asr_backend.demucs_vl import demucs_audio
+        except ImportError as exc:
+            rprint(
+                "[yellow]⚠️ Demucs is not installed; skip vocal separation and continue with raw audio.[/yellow]"
+            )
+            rprint(
+                f"[yellow]   Install hint: {exc}. Run `python install.py` or install Demucs manually.[/yellow]"
+            )
+            vocal_audio = _RAW_AUDIO_FILE
+        else:
+            demucs_audio()
+            vocal_audio = normalize_audio_volume(_VOCAL_AUDIO_FILE, _VOCAL_AUDIO_FILE, format="mp3")
     else:
         vocal_audio = _RAW_AUDIO_FILE
 
@@ -32,8 +42,15 @@ def transcribe():
     elif runtime == "elevenlabs":
         from core.asr_backend.elevenlabs_asr import transcribe_audio_elevenlabs as ts
         rprint("[cyan]🎤 Transcribing audio with ElevenLabs API...[/cyan]")
+    else:
+        raise ValueError(
+            "Unsupported whisper.runtime: "
+            f"{runtime!r}. Expected one of: local, cloud, elevenlabs."
+        )
 
     for start, end in segments:
+        if task_context is not None:
+            task_context.wait_if_paused()
         result = ts(_RAW_AUDIO_FILE, vocal_audio, start, end)
         all_results.append(result)
     

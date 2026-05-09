@@ -1,5 +1,9 @@
-import os, subprocess, time
+import os, shutil, subprocess, time
 from core._1_ytdlp import find_video_files
+from core.asr_backend.audio_preprocess import (
+    print_ffmpeg_subtitles_filter_help,
+    resolve_ffmpeg_for_subtitle_burn,
+)
 import cv2
 import numpy as np
 import platform
@@ -32,10 +36,28 @@ OUTPUT_DIR = "output"
 OUTPUT_VIDEO = f"{OUTPUT_DIR}/output_sub.mp4"
 SRC_SRT = f"{OUTPUT_DIR}/src.srt"
 TRANS_SRT = f"{OUTPUT_DIR}/trans.srt"
-    
+
+
+# ------------
+# Use explicit filename= so av_opt_get_key_value pairs are not ambiguous with
+# shorthand parsing. force_style is wrapped in '...' (commas / = / & kept literal).
+# Inside quotes, do not use \& — backslash is copied literally and breaks libass.
+# Literal ' in the style becomes '' per FFmpeg rules.
+# ------------
+def _subtitles_filter(srt_path, force_style):
+    path = os.path.abspath(srt_path).replace("\\", "/")
+    if os.name == "nt" and len(path) >= 2 and path[1] == ":":
+        path = path[0] + "\\:" + path[2:]
+    inner = force_style.replace("'", "''")
+    return f"subtitles=filename={path}:force_style='{inner}'"
+
+
 def check_gpu_available():
     try:
-        result = subprocess.run(['ffmpeg', '-encoders'], capture_output=True, text=True)
+        result = subprocess.run(
+            [get_ffmpeg_executable(), '-encoders'],
+            capture_output=True, text=True,
+        )
         return 'h264_nvenc' in result.stdout
     except:
         return False
@@ -62,23 +84,39 @@ def merge_subtitles_to_video():
         rprint("Subtitle files not found in the 'output' directory.")
         exit(1)
 
+    ffmpeg_exe = resolve_ffmpeg_for_subtitle_burn()
+    if not ffmpeg_exe:
+        print_ffmpeg_subtitles_filter_help()
+        exit(1)
+    path_ffmpeg = shutil.which('ffmpeg')
+    if path_ffmpeg and os.path.realpath(ffmpeg_exe) != os.path.realpath(path_ffmpeg):
+        rprint(f"[cyan]Using FFmpeg with subtitles (not default PATH):[/cyan] {ffmpeg_exe}")
+
     video = cv2.VideoCapture(video_file)
     TARGET_WIDTH = int(video.get(cv2.CAP_PROP_FRAME_WIDTH))
     TARGET_HEIGHT = int(video.get(cv2.CAP_PROP_FRAME_HEIGHT))
     video.release()
     rprint(f"[bold green]Video resolution: {TARGET_WIDTH}x{TARGET_HEIGHT}[/bold green]")
+    src_style = (
+        f"FontSize={SRC_FONT_SIZE},FontName={FONT_NAME},"
+        f"PrimaryColour={SRC_FONT_COLOR},OutlineColour={SRC_OUTLINE_COLOR},"
+        f"OutlineWidth={SRC_OUTLINE_WIDTH},ShadowColour={SRC_SHADOW_COLOR},BorderStyle=1"
+    )
+    trans_style = (
+        f"FontSize={TRANS_FONT_SIZE},FontName={TRANS_FONT_NAME},"
+        f"PrimaryColour={TRANS_FONT_COLOR},OutlineColour={TRANS_OUTLINE_COLOR},"
+        f"OutlineWidth={TRANS_OUTLINE_WIDTH},BackColour={TRANS_BACK_COLOR},"
+        f"Alignment=2,MarginV=27,BorderStyle=4"
+    )
+    vf = (
+        f"scale={TARGET_WIDTH}:{TARGET_HEIGHT}:force_original_aspect_ratio=decrease,"
+        f"pad={TARGET_WIDTH}:{TARGET_HEIGHT}:(ow-iw)/2:(oh-ih)/2,"
+        f"{_subtitles_filter(SRC_SRT, src_style)},"
+        f"{_subtitles_filter(TRANS_SRT, trans_style)}"
+    )
     ffmpeg_cmd = [
-        'ffmpeg', '-i', video_file,
-        '-vf', (
-            f"scale={TARGET_WIDTH}:{TARGET_HEIGHT}:force_original_aspect_ratio=decrease,"
-            f"pad={TARGET_WIDTH}:{TARGET_HEIGHT}:(ow-iw)/2:(oh-ih)/2,"
-            f"subtitles={SRC_SRT}:force_style='FontSize={SRC_FONT_SIZE},FontName={FONT_NAME}," 
-            f"PrimaryColour={SRC_FONT_COLOR},OutlineColour={SRC_OUTLINE_COLOR},OutlineWidth={SRC_OUTLINE_WIDTH},"
-            f"ShadowColour={SRC_SHADOW_COLOR},BorderStyle=1',"
-            f"subtitles={TRANS_SRT}:force_style='FontSize={TRANS_FONT_SIZE},FontName={TRANS_FONT_NAME},"
-            f"PrimaryColour={TRANS_FONT_COLOR},OutlineColour={TRANS_OUTLINE_COLOR},OutlineWidth={TRANS_OUTLINE_WIDTH},"
-            f"BackColour={TRANS_BACK_COLOR},Alignment=2,MarginV=27,BorderStyle=4'"
-        ).encode('utf-8'),
+        ffmpeg_exe, '-i', video_file,
+        '-vf', vf,
     ]
 
     ffmpeg_gpu = load_key("ffmpeg_gpu")

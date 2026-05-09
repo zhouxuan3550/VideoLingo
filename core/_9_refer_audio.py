@@ -7,8 +7,6 @@ from core.utils.models import *
 import pandas as pd
 import soundfile as sf
 console = Console()
-from core.asr_backend.demucs_vl import demucs_audio
-from core.utils.models import *
 
 def time_to_samples(time_str, sr):
     """Unified time conversion function"""
@@ -24,7 +22,27 @@ def extract_audio(audio_data, sr, start_time, end_time, out_file):
     sf.write(out_file, audio_data[start:end], sr)
 
 def extract_refer_audio_main():
-    demucs_audio() #!!! in case demucs not run
+    source_audio = _VOCAL_AUDIO_FILE
+    if not os.path.exists(_VOCAL_AUDIO_FILE):
+        try:
+            from core.asr_backend.demucs_vl import demucs_audio
+        except ImportError as exc:
+            if not os.path.exists(_RAW_AUDIO_FILE):
+                raise RuntimeError(
+                    "Neither vocal nor raw audio file exists; cannot continue reference extraction."
+                ) from exc
+            rprint(
+                "[yellow]⚠️ Demucs is not installed; using raw audio for reference extraction.[/yellow]"
+            )
+            rprint(
+                f"[yellow]   Install hint: {exc}. Run `python install.py` or install Demucs manually.[/yellow]"
+            )
+            source_audio = _RAW_AUDIO_FILE
+        else:
+            demucs_audio()  # in case demucs not run in previous steps
+            if not os.path.exists(_VOCAL_AUDIO_FILE) and os.path.exists(_RAW_AUDIO_FILE):
+                source_audio = _RAW_AUDIO_FILE
+
     if os.path.exists(os.path.join(_AUDIO_SEGS_DIR, '1.wav')):
         rprint(Panel("Audio segments already exist, skipping extraction", title="Info", border_style="blue"))
         return
@@ -34,7 +52,7 @@ def extract_refer_audio_main():
     
     # Read task file and audio data
     df = pd.read_excel(_8_1_AUDIO_TASK)
-    data, sr = sf.read(_VOCAL_AUDIO_FILE)
+    data, sr = sf.read(source_audio)
     
     with Progress(
         SpinnerColumn(),

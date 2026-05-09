@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import threading
 import time
+import inspect
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -20,6 +21,22 @@ class StopTask(Exception):
     """Raised when the task is stopped by user."""
 
     pass
+
+
+class TaskContext:
+    """Cooperative pause/stop hooks for long-running task steps."""
+
+    def __init__(self, pause_event: threading.Event, stop_event: threading.Event):
+        self._pause_event = pause_event
+        self._stop_event = stop_event
+
+    def wait_if_paused(self):
+        self._pause_event.wait()
+        self.raise_if_stopped()
+
+    def raise_if_stopped(self):
+        if self._stop_event.is_set():
+            raise StopTask()
 
 
 @dataclass
@@ -38,6 +55,7 @@ class TaskRunner:
     _stop_event: threading.Event = field(default_factory=threading.Event)
     _thread: threading.Thread | None = None
     _steps: list = field(default_factory=list)
+    _context: TaskContext | None = None
 
     def __post_init__(self):
         self._pause_event.set()  # not paused initially
@@ -70,6 +88,7 @@ class TaskRunner:
 
         self._pause_event.set()
         self._stop_event.clear()
+        self._context = TaskContext(self._pause_event, self._stop_event)
 
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
@@ -100,6 +119,7 @@ class TaskRunner:
             self.current_label = ""
             self.error_msg = ""
             self._steps = []
+            self._context = None
 
     @property
     def is_active(self) -> bool:
@@ -137,9 +157,27 @@ class TaskRunner:
 
                 self.current_step = i
                 self.current_label = label
-                func()
+                self._call_step(func)
 
             self.state = "completed"
+        except StopTask:
+            self.state = "stopped"
         except Exception as e:
             self.error_msg = str(e)
             self.state = "error"
+
+    def _call_step(self, func: Callable):
+        if self._context is None:
+            func()
+            return
+
+        try:
+            signature = inspect.signature(func)
+        except (TypeError, ValueError):
+            func()
+            return
+
+        if "task_context" in signature.parameters:
+            func(task_context=self._context)
+        else:
+            func()

@@ -1,4 +1,4 @@
-import os, subprocess
+import os, platform, shutil, subprocess
 import pandas as pd
 from typing import Dict, List, Tuple
 from pydub import AudioSegment
@@ -13,11 +13,106 @@ def _ffmpeg_has_encoder(encoder_name: str) -> bool:
     """Check if the current ffmpeg installation supports a given audio encoder."""
     try:
         result = subprocess.run(
-            ['ffmpeg', '-encoders'], capture_output=True, text=True, timeout=10
+            [get_ffmpeg_executable(), '-encoders'],
+            capture_output=True, text=True, timeout=10,
         )
         return encoder_name in result.stdout
     except Exception:
         return False
+
+
+def _ffmpeg_executable_candidates():
+    seen = set()
+    out = []
+
+    def add(path):
+        if not path:
+            return
+        if not os.path.isfile(path) or not os.access(path, os.X_OK):
+            return
+        real = os.path.realpath(path)
+        if real in seen:
+            return
+        seen.add(real)
+        out.append(path)
+
+    primary = get_ffmpeg_executable()
+    if os.path.isfile(primary) and os.access(primary, os.X_OK):
+        add(primary)
+
+    which_ffmpeg = shutil.which('ffmpeg')
+    add(which_ffmpeg)
+    sysname = platform.system()
+    if sysname == 'Darwin':
+        for p in (
+            '/opt/homebrew/bin/ffmpeg',
+            '/usr/local/bin/ffmpeg',
+            '/opt/local/bin/ffmpeg',
+        ):
+            add(p)
+    elif sysname == 'Windows':
+        for base in (
+            os.environ.get('ProgramFiles', r'C:\Program Files'),
+            os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)'),
+        ):
+            if base:
+                add(os.path.join(base, 'ffmpeg', 'bin', 'ffmpeg.exe'))
+    if not which_ffmpeg:
+        out.append('ffmpeg')
+    return out
+
+
+def ffmpeg_has_subtitles_filter(ffmpeg_exe='ffmpeg'):
+    """True if this ffmpeg binary exposes the libass 'subtitles' video filter."""
+    try:
+        result = subprocess.run(
+            [ffmpeg_exe, '-hide_banner', '-filters'],
+            capture_output=True, text=True, timeout=15,
+        )
+        text = (result.stdout or '') + (result.stderr or '')
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == 'subtitles':
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def resolve_ffmpeg_for_subtitle_burn():
+    """
+    Return an ffmpeg executable path that includes the subtitles filter, or None.
+    Tries FFMPEG_PATH / config ffmpeg_path first, then PATH and common install paths.
+    """
+    for exe in _ffmpeg_executable_candidates():
+        if ffmpeg_has_subtitles_filter(exe):
+            return exe
+    return None
+
+
+def print_ffmpeg_subtitles_filter_help():
+    rprint(
+        "[bold red]This FFmpeg build has no 'subtitles' filter (libass). "
+        "Subtitle burn-in cannot run.[/bold red]"
+    )
+    sysname = platform.system()
+    if sysname == 'Darwin':
+        rprint(
+            "[yellow]Fix:[/yellow] Set [cyan]FFMPEG_PATH[/cyan] or [cyan]ffmpeg_path[/cyan] in config.yaml "
+            "to a full ffmpeg binary, or install libass (tried PATH, brew paths, [cyan]/usr/local/bin/ffmpeg[/cyan]). "
+            "Verify: [cyan]ffmpeg -filters | grep subtitles[/cyan]."
+        )
+    elif sysname == 'Windows':
+        rprint(
+            "[yellow]Fix:[/yellow] Install a full build, e.g. [cyan]winget install Gyan.FFmpeg[/cyan], "
+            "and put its [cyan]bin[/cyan] first in PATH."
+        )
+    else:
+        rprint(
+            "[yellow]Fix:[/yellow] Install distro [cyan]ffmpeg[/cyan] packages that include libass "
+            "(often [cyan]sudo apt install ffmpeg[/cyan]). "
+            "Avoid stripped conda/imageio ffmpeg for burn-in."
+        )
 
 def normalize_audio_volume(audio_path, output_path, target_db = -20.0, format = "wav"):
     audio = AudioSegment.from_file(audio_path)
@@ -33,7 +128,7 @@ def convert_video_to_audio(video_file: str):
         rprint(f"[blue]🎬➡️🎵 Converting to high quality audio with FFmpeg ......[/blue]")
         if _ffmpeg_has_encoder('libmp3lame'):
             cmd = [
-                'ffmpeg', '-y', '-i', video_file, '-vn',
+                get_ffmpeg_executable(), '-y', '-i', video_file, '-vn',
                 '-c:a', 'libmp3lame', '-b:a', '32k',
                 '-ar', '16000', '-ac', '1',
                 '-metadata', 'encoding=UTF-8', _RAW_AUDIO_FILE
@@ -45,7 +140,7 @@ def convert_video_to_audio(video_file: str):
             # file header, not extension, so .mp3 path with WAV content works.
             rprint("[yellow]⚠️ libmp3lame not found in ffmpeg, falling back to WAV (PCM) encoding[/yellow]")
             cmd = [
-                'ffmpeg', '-y', '-i', video_file, '-vn',
+                get_ffmpeg_executable(), '-y', '-i', video_file, '-vn',
                 '-c:a', 'pcm_s16le', '-ar', '16000', '-ac', '1',
                 '-f', 'wav', _RAW_AUDIO_FILE
             ]
@@ -54,7 +149,7 @@ def convert_video_to_audio(video_file: str):
 
 def get_audio_duration(audio_file: str) -> float:
     """Get the duration of an audio file using ffmpeg."""
-    cmd = ['ffmpeg', '-i', audio_file]
+    cmd = [get_ffmpeg_executable(), '-i', audio_file]
     process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     _, stderr = process.communicate()
     output = stderr.decode('utf-8', errors='ignore')

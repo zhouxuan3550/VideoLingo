@@ -2,6 +2,7 @@ import os
 import time
 import shutil
 import subprocess
+import ast
 from typing import Tuple
 
 import pandas as pd
@@ -21,6 +22,13 @@ TEMP_FILE_TEMPLATE = f"{_AUDIO_TMP_DIR}/{{}}_temp.wav"
 OUTPUT_FILE_TEMPLATE = f"{_AUDIO_SEGS_DIR}/{{}}.wav"
 WARMUP_SIZE = 5
 
+
+def _eval_excel_cell(val):
+    if isinstance(val, str):
+        return ast.literal_eval(val)
+    return val
+
+
 def parse_df_srt_time(time_str: str) -> float:
     """Convert SRT time format to seconds"""
     hours, minutes, seconds = time_str.strip().split(':')
@@ -35,7 +43,7 @@ def adjust_audio_speed(input_file: str, output_file: str, speed_factor: float) -
         return
         
     atempo = speed_factor
-    cmd = ['ffmpeg', '-i', input_file, '-filter:a', f'atempo={atempo}', '-y', output_file]
+    cmd = [get_ffmpeg_executable(), '-i', input_file, '-filter:a', f'atempo={atempo}', '-y', output_file]
     input_duration = get_audio_duration(input_file)
     max_retries = 2
     for attempt in range(max_retries):
@@ -65,7 +73,7 @@ def adjust_audio_speed(input_file: str, output_file: str, speed_factor: float) -
 def process_row(row: pd.Series, tasks_df: pd.DataFrame) -> Tuple[int, float]:
     """Helper function for processing single row data"""
     number = row['number']
-    lines = eval(row['lines']) if isinstance(row['lines'], str) else row['lines']
+    lines = _eval_excel_cell(row['lines'])
     real_dur = 0
     for line_index, line in enumerate(lines):
         temp_file = TEMP_FILE_TEMPLATE.format(f"{number}_{line_index}")
@@ -73,7 +81,7 @@ def process_row(row: pd.Series, tasks_df: pd.DataFrame) -> Tuple[int, float]:
         real_dur += get_audio_duration(temp_file)
     return number, real_dur
 
-def generate_tts_audio(tasks_df: pd.DataFrame) -> pd.DataFrame:
+def generate_tts_audio(tasks_df: pd.DataFrame, task_context=None) -> pd.DataFrame:
     """Generate TTS audio sequentially and calculate actual duration"""
     tasks_df['real_dur'] = 0
     rprint("[bold green]🎯 Starting TTS audio generation...[/bold green]")
@@ -84,6 +92,8 @@ def generate_tts_audio(tasks_df: pd.DataFrame) -> pd.DataFrame:
         # warm up for first 5 rows
         warmup_size = min(WARMUP_SIZE, len(tasks_df))
         for _, row in tasks_df.head(warmup_size).iterrows():
+            if task_context is not None:
+                task_context.wait_if_paused()
             try:
                 number, real_dur = process_row(row, tasks_df)
                 tasks_df.loc[tasks_df['number'] == number, 'real_dur'] = real_dur
@@ -98,12 +108,15 @@ def generate_tts_audio(tasks_df: pd.DataFrame) -> pd.DataFrame:
         if len(tasks_df) > warmup_size:
             remaining_tasks = tasks_df.iloc[warmup_size:].copy()
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                futures = [
-                    executor.submit(process_row, row, tasks_df.copy())
-                    for _, row in remaining_tasks.iterrows()
-                ]
+                futures = []
+                for _, row in remaining_tasks.iterrows():
+                    if task_context is not None:
+                        task_context.wait_if_paused()
+                    futures.append(executor.submit(process_row, row, tasks_df.copy()))
                 
                 for future in as_completed(futures):
+                    if task_context is not None:
+                        task_context.wait_if_paused()
                     try:
                         number, real_dur = future.result()
                         tasks_df.loc[tasks_df['number'] == number, 'real_dur'] = real_dur
@@ -138,7 +151,7 @@ def process_chunk(chunk_df: pd.DataFrame, accept: float, min_speed: float) -> tu
         
     return round(speed_factor, 3), keep_gaps
 
-def merge_chunks(tasks_df: pd.DataFrame) -> pd.DataFrame:
+def merge_chunks(tasks_df: pd.DataFrame, task_context=None) -> pd.DataFrame:
     """Merge audio chunks and adjust timeline"""
     rprint("[bold blue]🔄 Starting audio chunks processing...[/bold blue]")
     accept = load_key("speed_factor.accept")
@@ -148,6 +161,8 @@ def merge_chunks(tasks_df: pd.DataFrame) -> pd.DataFrame:
     tasks_df['new_sub_times'] = None
     
     for index, row in tasks_df.iterrows():
+        if task_context is not None:
+            task_context.wait_if_paused()
         if row['cut_off'] == 1:
             chunk_df = tasks_df.iloc[chunk_start:index+1].reset_index(drop=True)
             speed_factor, keep_gaps = process_chunk(chunk_df, accept, min_speed)
@@ -162,7 +177,7 @@ def merge_chunks(tasks_df: pd.DataFrame) -> pd.DataFrame:
                     cur_time += chunk_df.iloc[i-1]['gap']/speed_factor
                 new_sub_times = []
                 number = row['number']
-                lines = eval(row['lines']) if isinstance(row['lines'], str) else row['lines']
+                lines = _eval_excel_cell(row['lines'])
                 for line_index, line in enumerate(lines):
                     # 🔄 Step2: Start speed change and save as OUTPUT_FILE_TEMPLATE
                     temp_file = TEMP_FILE_TEMPLATE.format(f"{number}_{line_index}")
@@ -184,7 +199,7 @@ def merge_chunks(tasks_df: pd.DataFrame) -> pd.DataFrame:
                     rprint(f"[yellow]⚠️ Chunk {chunk_start} to {index} exceeds by {time_diff:.3f}s, truncating last audio[/yellow]")
                     # Get the last audio file
                     last_number = tasks_df.iloc[index]['number']
-                    last_lines = eval(tasks_df.iloc[index]['lines']) if isinstance(tasks_df.iloc[index]['lines'], str) else tasks_df.iloc[index]['lines']
+                    last_lines = _eval_excel_cell(tasks_df.iloc[index]['lines'])
                     last_line_index = len(last_lines) - 1
                     last_file = OUTPUT_FILE_TEMPLATE.format(f"{last_number}_{last_line_index}")
                     
@@ -206,7 +221,7 @@ def merge_chunks(tasks_df: pd.DataFrame) -> pd.DataFrame:
     rprint("[bold green]✅ Audio chunks processing completed![/bold green]")
     return tasks_df
 
-def gen_audio() -> None:
+def gen_audio(task_context=None) -> None:
     """Main function: Generate audio and process timeline"""
     rprint("[bold magenta]🚀 Starting audio generation process...[/bold magenta]")
     
@@ -219,10 +234,10 @@ def gen_audio() -> None:
     rprint("[green]📊 Loaded task file successfully[/green]")
     
     # 🔊 Step3: Generate TTS audio
-    tasks_df = generate_tts_audio(tasks_df)
+    tasks_df = generate_tts_audio(tasks_df, task_context=task_context)
     
     # 🔄 Step4: Merge audio chunks
-    tasks_df = merge_chunks(tasks_df)
+    tasks_df = merge_chunks(tasks_df, task_context=task_context)
     
     # 💾 Step5: Save results
     tasks_df.to_excel(_8_1_AUDIO_TASK, index=False)

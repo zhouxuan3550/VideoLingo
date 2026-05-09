@@ -37,7 +37,7 @@ VideoLingo提供了多种 tts 接入方式，以下是对比（如不使用配�
 
 - SiliconFlow FishTTS 请在 [硅基流动](https://cloud.siliconflow.cn/i/ttKDEsxE) 获取key，注意克隆功能需要付费充值积分；
 - OpenAI TTS、Azure TTS 和 Fish TTS，仅支持 [302AI](https://gpt302.saaslink.net/C2oHR9) - 一个 API key 即可使用所有服务
-> 现在还可以在 `core/all_tts_functions/custom_tts.py` 里自定义tts渠道！
+> 现在还可以在 `core/all_tts_functions/` 里自定义tts渠道！
 
 <details>
 <summary>SiliconFlow FishTTS 使用教程</summary>

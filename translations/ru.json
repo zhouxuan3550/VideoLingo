@@ -113,6 +113,7 @@
     "Fetched {n} models": "Получено {n} моделей",
     "Failed to fetch models, please check API Key and Base URL": "Не удалось получить модели, проверьте API-ключ и базовый URL",
     "Search or enter model name": "Поиск или ввод названия модели",
+    "Custom Model": "Пользовательская модель",
     "Check API": "Проверить API",
     "Paused": "Приостановлено",
     "Running...": "Выполняется...",

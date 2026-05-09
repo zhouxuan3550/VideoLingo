@@ -1,18 +1,279 @@
+import warnings
+
 import streamlit as st
 import os, sys, time
-from core.st_utils.imports_and_utils import *
+import re
+
+warnings.filterwarnings(
+    "ignore",
+    message="Torchaudio's I/O functions now support per-call backend dispatch.*",
+    category=UserWarning,
+)
+from core.st_utils.download_video_section import download_video_section
+from core.st_utils.imports_and_utils import (
+    button_style,
+    download_subtitle_zip_button,
+    give_star_button,
+)
+from core.st_utils.sidebar_setting import page_setting
+from core.st_utils.sidebar_setting import LANGS, TTS_METHODS, WHISPER_RUNTIMES
 from core.st_utils.task_runner import TaskRunner
-from core import *
+from core.utils.config_utils import load_key, update_key
+from core.utils.delete_retry_dubbing import delete_dubbing_files
+from core.utils.onekeycleanup import cleanup
+from translations.translations import translate as t
 
 # SET PATH
 current_dir = os.path.dirname(os.path.abspath(__file__))
 os.environ["PATH"] += os.pathsep + current_dir
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-st.set_page_config(page_title="VideoLingo", page_icon="docs/logo.svg")
+try:
+    from dotenv import load_dotenv
+    load_dotenv(os.path.join(current_dir, ".env"))
+except ImportError:
+    pass
+
+st.set_page_config(
+    page_title="VideoLingo",
+    page_icon="docs/logo.svg",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
 SUB_VIDEO = "output/output_sub.mp4"
 DUB_VIDEO = "output/output_dub.mp4"
+
+
+def _checkpoint(task_context):
+    if task_context is not None:
+        task_context.wait_if_paused()
+
+
+def _file_state(path: str) -> str:
+    return t("Ready") if os.path.exists(path) else t("Pending")
+
+
+def _status_class(value: str) -> str:
+    return "ready" if value == t("Ready") else "pending"
+
+
+def _render_header():
+    st.markdown(
+        f"""
+        <div class="vl-hero">
+            <div class="vl-eyebrow">VideoLingo Studio</div>
+            <div class="vl-title">{t("Connect the World, Frame by Frame")}</div>
+            <p class="vl-subtitle">
+                {t("Upload or download a video, generate polished subtitles, then create dubbed output from one focused workspace.")}
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_status_overview():
+    try:
+        from core import _1_ytdlp
+
+        video_name = os.path.basename(_1_ytdlp.find_video_files())
+    except Exception:
+        video_name = t("No video selected")
+
+    cards = [
+        (t("Source"), video_name),
+        (t("Subtitles"), _file_state(SUB_VIDEO)),
+        (t("Dubbing"), _file_state(DUB_VIDEO)),
+    ]
+    cols = st.columns(3)
+    for col, (label, value) in zip(cols, cards):
+        with col:
+            st.markdown(
+                f"""
+                <div class="vl-status-card {_status_class(value)}">
+                    <div class="vl-status-label">{label}</div>
+                    <div class="vl-status-value">{value}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+
+def _render_quick_setup_panel():
+    """Keep common workflow settings visible without crowding the sidebar."""
+    st.markdown(
+        f"""
+        <div class="vl-config-heading">
+            <div>
+                <div class="vl-section-kicker">{t("Common Settings")}</div>
+                <div class="vl-config-title">{t("Production Setup")}</div>
+            </div>
+            <div class="vl-config-copy">
+                {t("Only the settings you change often live here. Provider keys and voice details stay in Advanced Settings.")}
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    with st.container(border=True):
+        top_cols = st.columns([1.05, 1.1, 1, 1])
+        with top_cols[0]:
+            current_lang = load_key("whisper.language")
+            source_lang = st.selectbox(
+                t("Recog Lang"),
+                options=list(LANGS.keys()),
+                index=list(LANGS.values()).index(current_lang)
+                if current_lang in LANGS.values()
+                else 0,
+                key="main_source_lang",
+            )
+            if LANGS[source_lang] != current_lang:
+                update_key("whisper.language", LANGS[source_lang])
+                st.rerun()
+
+        with top_cols[1]:
+            target_language = st.text_input(
+                t("Target Lang"),
+                value=load_key("target_language"),
+                key="main_target_language",
+            )
+            if target_language != load_key("target_language"):
+                update_key("target_language", target_language)
+                st.rerun()
+
+        with top_cols[2]:
+            current_runtime = load_key("whisper.runtime")
+            runtime = st.selectbox(
+                t("WhisperX Runtime"),
+                options=WHISPER_RUNTIMES,
+                index=WHISPER_RUNTIMES.index(current_runtime)
+                if current_runtime in WHISPER_RUNTIMES
+                else 0,
+                key="main_whisper_runtime",
+            )
+            if runtime != current_runtime:
+                update_key("whisper.runtime", runtime)
+                st.rerun()
+
+        with top_cols[3]:
+            current_tts_method = load_key("tts_method")
+            if current_tts_method not in TTS_METHODS:
+                current_tts_method = "doubao_tts"
+            select_tts = st.selectbox(
+                t("TTS Method"),
+                options=TTS_METHODS,
+                index=TTS_METHODS.index(current_tts_method),
+                key="main_tts_method",
+            )
+            if select_tts != current_tts_method:
+                update_key("tts_method", select_tts)
+                st.rerun()
+
+        toggle_cols = st.columns([1, 1, 2])
+        with toggle_cols[0]:
+            demucs = st.toggle(
+                t("Vocal separation enhance"),
+                value=load_key("demucs"),
+                key="main_demucs",
+            )
+            if demucs != load_key("demucs"):
+                update_key("demucs", demucs)
+                st.rerun()
+
+        with toggle_cols[1]:
+            burn_subtitles = st.toggle(
+                t("Burn-in Subtitles"),
+                value=load_key("burn_subtitles"),
+                key="main_burn_subtitles",
+            )
+            if burn_subtitles != load_key("burn_subtitles"):
+                update_key("burn_subtitles", burn_subtitles)
+                st.rerun()
+
+
+def _render_step_intro(
+    kicker: str,
+    title: str,
+    steps: list[str],
+    status_label: str,
+    status_state: str,
+):
+    step_items = "".join(
+        f"<div><strong>{index}.</strong> {step}</div>"
+        for index, step in enumerate(steps, 1)
+    )
+    st.markdown(
+        f"""
+        <div class="vl-step-head">
+            <div>
+                <div class="vl-section-kicker">{kicker}</div>
+                <h2>{title}</h2>
+            </div>
+            <div class="vl-step-badge {status_state}">{status_label}</div>
+        </div>
+        <div class="vl-step-list">{step_items}</div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_run_panel(state: str, title: str, detail: str = ""):
+    st.markdown(
+        f"""
+        <div class="vl-run-panel {state}">
+            <div class="vl-run-title">{title}</div>
+            <div class="vl-run-detail">{detail}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_result_header(title: str, detail: str):
+    st.markdown(
+        f"""
+        <div class="vl-result-header">{title}</div>
+        <div class="vl-muted-note">{detail}</div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_video_download_button(
+    video_path: str, label: str, key: str, file_name: str | None = None
+):
+    """Render an explicit download button for generated video files."""
+    if not os.path.exists(video_path):
+        return
+    with open(video_path, "rb") as video_file:
+        st.download_button(
+            label=label,
+            data=video_file.read(),
+            file_name=file_name or os.path.basename(video_path),
+            mime="video/mp4",
+            key=key,
+            use_container_width=True,
+        )
+
+
+def _build_subtitle_download_name(video_path: str) -> str:
+    """Build download name like: <original-name>-中英.mp4."""
+    default_ext = os.path.splitext(video_path)[1] or ".mp4"
+    try:
+        from core import _1_ytdlp
+
+        original_video = _1_ytdlp.find_video_files()
+        original_name = os.path.splitext(os.path.basename(original_video))[0]
+        # Normalize separators to readable spaces (no underscore, no hyphen)
+        original_name = re.sub(r"[_-]+", " ", original_name)
+        original_name = re.sub(r"\s+", " ", original_name).strip()
+        if original_name:
+            return f"{original_name}（中英）{default_ext}"
+    except Exception:
+        pass
+    return f"字幕视频（中英）{default_ext}"
 
 
 # ─── Task control UI (auto-refreshes every 1s while task is active) ───
@@ -35,9 +296,9 @@ def _task_control_panel(runner_key: str):
 
     if runner.is_active:
         if runner.state == "paused":
-            st.warning(f"⏸️ {t('Paused')} {step_text}")
+            _render_run_panel("paused", t("Paused"), step_text)
         else:
-            st.info(f"⏳ {t('Running...')} {step_text}")
+            _render_run_panel("running", t("Running..."), step_text)
         st.progress(runner.progress)
 
         # Control buttons
@@ -64,26 +325,25 @@ def _task_control_panel(runner_key: str):
                 f"⏹️ {t('Stop')}",
                 key=f"{runner_key}_stop",
                 use_container_width=True,
-                type="primary",
             ):
                 runner.stop()
                 st.rerun()
 
     elif runner.state == "completed":
-        st.success(t("Task completed!"))
+        _render_run_panel("running", t("Task completed!"), t("Preparing results..."))
         st.progress(1.0)
         runner.reset()
         time.sleep(0.5)
         st.rerun(scope="app")
 
     elif runner.state == "stopped":
-        st.warning(f"⏹️ {t('Task stopped')} {step_text}")
+        _render_run_panel("stopped", t("Task stopped"), step_text)
         if st.button(t("OK"), key=f"{runner_key}_ack_stop", use_container_width=True):
             runner.reset()
             st.rerun(scope="app")
 
     elif runner.state == "error":
-        st.error(f"❌ {t('Task error')}: {runner.error_msg}")
+        _render_run_panel("error", t("Task error"), runner.error_msg)
         if st.button(t("OK"), key=f"{runner_key}_ack_error", use_container_width=True):
             runner.reset()
             st.rerun(scope="app")
@@ -94,25 +354,21 @@ def _task_control_panel(runner_key: str):
 
 def _get_text_steps():
     """Return the subtitle processing steps as (label, callable) list."""
+    from core import _2_asr, _7_sub_into_vid
+
     steps = [
         (t("WhisperX word-level transcription"), _2_asr.transcribe),
         (
             t("Sentence segmentation using NLP and LLM"),
-            lambda: (
-                _3_1_split_nlp.split_by_spacy(),
-                _3_2_split_meaning.split_sentences_by_meaning(),
-            ),
+            _run_text_split_steps,
         ),
         (
             t("Summarization and multi-step translation"),
-            lambda: (_4_1_summarize.get_summary(), _4_2_translate.translate_all()),
+            _run_summary_translate_steps,
         ),
         (
             t("Cutting and aligning long subtitles"),
-            lambda: (
-                _5_split_sub.split_for_sub_main(),
-                _6_gen_sub.align_timestamp_main(),
-            ),
+            _run_subtitle_align_steps,
         ),
         (
             t("Merging subtitles into the video"),
@@ -122,24 +378,55 @@ def _get_text_steps():
     return steps
 
 
+def _run_text_split_steps(task_context=None):
+    from core import _3_1_split_nlp, _3_2_split_meaning
+
+    _3_1_split_nlp.split_by_spacy()
+    _checkpoint(task_context)
+    _3_2_split_meaning.split_sentences_by_meaning()
+
+
+def _run_summary_translate_steps(task_context=None):
+    from core import _4_1_summarize, _4_2_translate
+
+    _4_1_summarize.get_summary()
+    _checkpoint(task_context)
+    _4_2_translate.translate_all(task_context=task_context)
+
+
+def _run_subtitle_align_steps(task_context=None):
+    from core import _5_split_sub, _6_gen_sub
+
+    _5_split_sub.split_for_sub_main()
+    _checkpoint(task_context)
+    _6_gen_sub.align_timestamp_main()
+
+
 def text_processing_section():
-    st.header(t("b. Translate and Generate Subtitles"))
     runner = TaskRunner.get(st.session_state, "_text_runner")
 
     with st.container(border=True):
-        st.markdown(
-            f"""
-        <p style='font-size: 20px;'>
-        {t("This stage includes the following steps:")}
-        <p style='font-size: 20px;'>
-            1. {t("WhisperX word-level transcription")}<br>
-            2. {t("Sentence segmentation using NLP and LLM")}<br>
-            3. {t("Summarization and multi-step translation")}<br>
-            4. {t("Cutting and aligning long subtitles")}<br>
-            5. {t("Generating timeline and subtitles")}<br>
-            6. {t("Merging subtitles into the video")}
-        """,
-            unsafe_allow_html=True,
+        _render_step_intro(
+            t("Step 2"),
+            t("Translate and Generate Subtitles"),
+            [
+                t("WhisperX word-level transcription"),
+                t("Sentence segmentation using NLP and LLM"),
+                t("Summarization and multi-step translation"),
+                t("Cutting and aligning long subtitles"),
+                t("Generating timeline and subtitles"),
+                t("Merging subtitles into the video"),
+            ],
+            t("Ready")
+            if os.path.exists(SUB_VIDEO)
+            else t("In progress")
+            if runner.is_active
+            else t("Pending"),
+            "ready"
+            if os.path.exists(SUB_VIDEO)
+            else "active"
+            if runner.is_active
+            else "pending",
         )
 
         if not os.path.exists(SUB_VIDEO):
@@ -149,7 +436,10 @@ def text_processing_section():
                 _task_control_panel("_text_runner")
             else:
                 if st.button(
-                    t("Start Processing Subtitles"), key="text_processing_button"
+                    t("Start Processing Subtitles"),
+                    key="text_processing_button",
+                    type="primary",
+                    use_container_width=True,
                 ):
                     steps = _get_text_steps()
                     runner.start(steps)
@@ -157,11 +447,32 @@ def text_processing_section():
         else:
             if load_key("burn_subtitles"):
                 st.video(SUB_VIDEO)
-            download_subtitle_zip_button(text=t("Download All Srt Files"))
-
-            if st.button(t("Archive to 'history'"), key="cleanup_in_text_processing"):
-                cleanup()
-                st.rerun()
+            _render_result_header(
+                t("Subtitle output is ready"),
+                t("Review the generated video, download subtitle files, or archive this project."),
+            )
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                _render_video_download_button(
+                    SUB_VIDEO,
+                    t("Download subtitled video"),
+                    "download_subtitled_video",
+                    file_name=_build_subtitle_download_name(SUB_VIDEO),
+                )
+            with col2:
+                download_subtitle_zip_button(
+                    text=t("Download All Srt Files"),
+                    key="download_all_srt_files",
+                    use_container_width=True,
+                )
+            with col3:
+                if st.button(
+                    t("Archive to 'history'"),
+                    key="cleanup_in_text_processing",
+                    use_container_width=True,
+                ):
+                    cleanup()
+                    st.rerun()
             return True
 
 
@@ -170,13 +481,12 @@ def text_processing_section():
 
 def _get_audio_steps():
     """Return the audio/dubbing processing steps as (label, callable) list."""
+    from core import _9_refer_audio, _10_gen_audio, _11_merge_audio, _12_dub_to_vid
+
     steps = [
         (
             t("Generate audio tasks and chunks"),
-            lambda: (
-                _8_1_audio_task.gen_audio_task_main(),
-                _8_2_dub_chunks.gen_dub_chunks(),
-            ),
+            _run_audio_task_steps,
         ),
         (t("Extract reference audio"), _9_refer_audio.extract_refer_audio_main),
         (t("Generate and merge audio files"), _10_gen_audio.gen_audio),
@@ -186,22 +496,37 @@ def _get_audio_steps():
     return steps
 
 
+def _run_audio_task_steps(task_context=None):
+    from core import _8_1_audio_task, _8_2_dub_chunks
+
+    _8_1_audio_task.gen_audio_task_main()
+    _checkpoint(task_context)
+    _8_2_dub_chunks.gen_dub_chunks()
+
+
 def audio_processing_section():
-    st.header(t("c. Dubbing"))
     runner = TaskRunner.get(st.session_state, "_audio_runner")
 
     with st.container(border=True):
-        st.markdown(
-            f"""
-        <p style='font-size: 20px;'>
-        {t("This stage includes the following steps:")}
-        <p style='font-size: 20px;'>
-            1. {t("Generate audio tasks and chunks")}<br>
-            2. {t("Extract reference audio")}<br>
-            3. {t("Generate and merge audio files")}<br>
-            4. {t("Merge final audio into video")}
-        """,
-            unsafe_allow_html=True,
+        _render_step_intro(
+            t("Step 3"),
+            t("Dubbing"),
+            [
+                t("Generate audio tasks and chunks"),
+                t("Extract reference audio"),
+                t("Generate and merge audio files"),
+                t("Merge final audio into video"),
+            ],
+            t("Ready")
+            if os.path.exists(DUB_VIDEO)
+            else t("In progress")
+            if runner.is_active
+            else t("Pending"),
+            "ready"
+            if os.path.exists(DUB_VIDEO)
+            else "active"
+            if runner.is_active
+            else "pending",
         )
 
         if not os.path.exists(DUB_VIDEO):
@@ -211,46 +536,60 @@ def audio_processing_section():
                 _task_control_panel("_audio_runner")
             else:
                 if st.button(
-                    t("Start Audio Processing"), key="audio_processing_button"
+                    t("Start Audio Processing"),
+                    key="audio_processing_button",
+                    type="primary",
+                    use_container_width=True,
                 ):
                     steps = _get_audio_steps()
                     runner.start(steps)
                     st.rerun()
         else:
-            st.success(
-                t(
-                    "Audio processing is complete! You can check the audio files in the `output` folder."
-                )
+            _render_result_header(
+                t("Dubbing output is ready"),
+                t("Review the dubbed video, download the final file, or clean up dubbing artifacts."),
             )
             if load_key("burn_subtitles"):
                 st.video(DUB_VIDEO)
-            if st.button(t("Delete dubbing files"), key="delete_dubbing_files"):
-                delete_dubbing_files()
-                st.rerun()
-            if st.button(t("Archive to 'history'"), key="cleanup_in_audio_processing"):
-                cleanup()
-                st.rerun()
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                _render_video_download_button(
+                    DUB_VIDEO,
+                    t("Download dubbed video"),
+                    "download_dubbed_video",
+                )
+            with col2:
+                if st.button(
+                    t("Delete dubbing files"),
+                    key="delete_dubbing_files",
+                    use_container_width=True,
+                ):
+                    delete_dubbing_files()
+                    st.rerun()
+            with col3:
+                if st.button(
+                    t("Archive to 'history'"),
+                    key="cleanup_in_audio_processing",
+                    use_container_width=True,
+                ):
+                    cleanup()
+                    st.rerun()
 
 
 # ─── Main ───
 
 
 def main():
-    logo_col, _ = st.columns([1, 1])
-    with logo_col:
-        st.image("docs/logo.png", width="stretch")
     st.markdown(button_style, unsafe_allow_html=True)
-    welcome_text = t(
-        'Hello, welcome to VideoLingo. If you encounter any issues, feel free to get instant answers with our Free QA Agent <a href="https://share.fastgpt.in/chat/share?shareId=066w11n3r9aq6879r4z0v9rh" target="_blank">here</a>! You can also try out our SaaS website at <a href="https://videolingo.io" target="_blank">videolingo.io</a> for free!'
-    )
-    st.markdown(
-        f"<p style='font-size: 20px; color: #808080;'>{welcome_text}</p>",
-        unsafe_allow_html=True,
-    )
     # add settings
     with st.sidebar:
+        st.image("docs/logo.png", width=300)
         page_setting()
         st.markdown(give_star_button, unsafe_allow_html=True)
+    _render_header()
+    _render_status_overview()
+    _render_quick_setup_panel()
+    st.markdown('<div class="vl-divider"></div>', unsafe_allow_html=True)
     download_video_section()
     text_processing_section()
     audio_processing_section()

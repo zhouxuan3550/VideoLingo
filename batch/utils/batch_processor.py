@@ -7,7 +7,7 @@ import pandas as pd
 from rich.console import Console
 from rich.panel import Panel
 import time
-import shutil
+from core.utils.safe_file_ops import safe_replace_path
 
 console = Console()
 
@@ -47,15 +47,7 @@ def process_batch():
                     for item in os.listdir(error_folder):
                         src_path = os.path.join(error_folder, item)
                         dst_path = os.path.join('output', item)
-                        
-                        if os.path.isdir(src_path):
-                            if os.path.exists(dst_path):
-                                shutil.rmtree(dst_path)
-                            shutil.copytree(src_path, dst_path)
-                        else:
-                            if os.path.exists(dst_path):
-                                os.remove(dst_path)
-                            shutil.copy2(src_path, dst_path)
+                        safe_replace_path(src_path, dst_path)
                             
                     console.print(f"[green]Restored files from ERROR folder for {video_file}")
                 else:

@@ -113,6 +113,7 @@
     "Fetched {n} models": "已獲取 {n} 個模型",
     "Failed to fetch models, please check API Key and Base URL": "獲取模型列表失敗，請檢查API金鑰和Base URL",
     "Search or enter model name": "搜索或輸入模型名稱",
+    "Custom Model": "自訂模型",
     "Check API": "驗證API",
     "Paused": "已暫停",
     "Running...": "運行中...",

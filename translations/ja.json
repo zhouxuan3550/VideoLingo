@@ -113,6 +113,7 @@
     "Fetched {n} models": "{n}個のモデルを取得しました",
     "Failed to fetch models, please check API Key and Base URL": "モデルリストの取得に失敗しました。APIキーとBase URLを確認してください",
     "Search or enter model name": "モデル名を検索または入力",
+    "Custom Model": "カスタムモデル",
     "Check API": "API検証",
     "Paused": "一時停止中",
     "Running...": "実行中...",

@@ -11,9 +11,9 @@ display_language: "zh-CN"
 
 # API settings
 api:
-  key: 'your-api-key'
-  base_url: 'https://yunwu.ai'
-  model: ''
+  key: 'tp-st2xlsmub5lorbcchf71gvqkucklki6uvqj2gacd7785qntd'
+  base_url: 'https://token-plan-sgp.xiaomimimo.com/v1'
+  model: 'mimo-v2.5'
   llm_support_json: false
 # *Number of LLM multi-threaded accesses, set to 1 if using local LLM
 max_workers: 4
@@ -43,6 +43,8 @@ burn_subtitles: true
 ## ======================== Advanced Settings ======================== ##
 # *🔬 h264_nvenc GPU acceleration for ffmpeg, make sure your GPU supports it
 ffmpeg_gpu: false
+# *Absolute path to ffmpeg binary (optional). Env FFMPEG_PATH overrides this (e.g. in .env: FFMPEG_PATH=/usr/local/bin/ffmpeg)
+ffmpeg_path: ''
 
 # *Youtube settings
 youtube:
@@ -70,13 +72,17 @@ reflect_translate: true
 pause_before_translate: false
 
 ## ======================== Dubbing Settings ======================== ##
-# TTS selection [sf_fish_tts, openai_tts, gpt_sovits, azure_tts, fish_tts, edge_tts, custom_tts]
-tts_method: 'azure_tts'
+# Dub subtitle mode for final burned-in dubbed video: [zh_only, bilingual]
+dub:
+  subtitle_mode: 'bilingual'
+
+# TTS selection [sf_fish_tts, openai_tts, gpt_sovits, azure_tts, fish_tts, edge_tts, doubao_tts, custom_tts]
+tts_method: 'doubao_tts'
 
 # SiliconFlow FishTTS
 sf_fish_tts:
   # SiliconFlow API key
-  api_key: 'YOUR_API_KEY'
+  api_key: 'sk-uzrsaknjkwnutobbbqgehiyauzsfpgrflxqksabpawynoord'
   # only for mode "preset"
   voice: 'anna'
   # *only for mode "custom", dont set manually
@@ -87,7 +93,7 @@ sf_fish_tts:
 
 # OpenAI TTS-1 API configuration, 302.ai API only
 openai_tts:
-  api_key: 'YOUR_302_API_KEY'
+  api_key: 'sk-jcGpy6bTFqR3kQ5DzkFuywjTmB0kMKxcESzKp0LQ4KKdaOzz'
   voice: 'alloy'
 
 # Azure configuration, 302.ai API only
@@ -97,7 +103,7 @@ azure_tts:
 
 # FishTTS configuration, 302.ai API only
 fish_tts:
-  api_key: 'YOUR_302_API_KEY'
+  api_key: 'sk-jcGpy6bTFqR3kQ5DzkFuywjTmB0kMKxcESzKp0LQ4KKdaOzz'
   character: 'AD学姐'
   character_id_dict:
     'AD学姐': '7f92f8afb8ec43bf81429cc1c9199cb1'
@@ -105,11 +111,47 @@ fish_tts:
 
 # SiliconFlow CosyVoice2 Clone
 sf_cosyvoice2:
-  api_key: 'YOUR_SF_KEY'
+  api_key: 'sk-uzrsaknjkwnutobbbqgehiyauzsfpgrflxqksabpawynoord'
 
 # Edge TTS configuration
 edge_tts:
   voice: 'zh-CN-XiaoxiaoNeural'
+
+# Custom TTS (Volcengine OpenSpeech API v1)
+custom_tts:
+  api_key: '19a70315-cb69-48ec-8939-3e569d2faf8d'
+  endpoint: 'https://openspeech.bytedance.com/api/v1/tts'
+  auth_mode: 'x-api-key' # x-api-key (recommended) | bearer (legacy)
+  cluster: 'volcano_tts'
+  uid: 'VideoLingo'
+  voice_type: 'zh_male_liufei_uranus_bigtts'
+  voice_type_candidates:
+  - 'zh_male_liufei_uranus_bigtts'
+  - 'zh_female_meilinvyou_uranus_bigtts'
+  - 'zh_male_ruyayichen_uranus_bigtts'
+  - 'zh_male_dayi_uranus_bigtts'
+  encoding: 'wav' # wav/mp3/pcm
+  speed_ratio: 0.95
+  volume_ratio: 1.0
+  pitch_ratio: 1.0
+
+# Doubao TTS (Volcengine OpenSpeech API v1)
+doubao_tts:
+  api_key: '19a70315-cb69-48ec-8939-3e569d2faf8d'
+  endpoint: 'https://openspeech.bytedance.com/api/v1/tts'
+  auth_mode: 'x-api-key' # x-api-key (recommended) | bearer (legacy)
+  cluster: 'volcano_tts'
+  uid: 'VideoLingo'
+  voice_type: 'zh_male_liufei_uranus_bigtts'
+  voice_type_candidates:
+  - 'zh_male_liufei_uranus_bigtts'
+  - 'zh_female_meilinvyou_uranus_bigtts'
+  - 'zh_male_ruyayichen_uranus_bigtts'
+  - 'zh_male_dayi_uranus_bigtts'
+  encoding: 'wav' # wav/mp3/pcm
+  speed_ratio: 0.95
+  volume_ratio: 1.0
+  pitch_ratio: 1.0
 
 # SoVITS configuration
 gpt_sovits:
@@ -117,7 +159,7 @@ gpt_sovits:
   refer_mode: 3
 
 f5tts:
-  302_api: 'YOUR_302_API_KEY'
+  302_api: 'sk-jcGpy6bTFqR3kQ5DzkFuywjTmB0kMKxcESzKp0LQ4KKdaOzz'
 
 # *Audio speed range
 speed_factor:
