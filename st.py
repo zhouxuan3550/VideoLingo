@@ -1,5 +1,9 @@
 import warnings
 
+from core.utils.streamlit_localization import patch_streamlit_connection_error_text
+
+patch_streamlit_connection_error_text()
+
 import streamlit as st
 import os, sys, time
 import re
