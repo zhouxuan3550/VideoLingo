@@ -54,6 +54,7 @@ DUB_VIDEO = "output/output_dub.mp4"
 CONFIG_PATH = "config.yaml"
 CONFIG_BACKUP_DIR = "history/config_backups"
 LOG_CANDIDATE_DIRS = ("output/log", "output/gpt_log")
+TEXT_LOG_EXTENSIONS = {".txt", ".log", ".json", ".jsonl", ".srt", ".md"}
 
 
 def _checkpoint(task_context):
@@ -126,18 +127,23 @@ def _latest_log_files(limit: int = 8) -> list[str]:
             continue
         for name in os.listdir(log_dir):
             path = os.path.join(log_dir, name)
-            if os.path.isfile(path):
+            if os.path.isfile(path) and os.path.splitext(name)[1].lower() in TEXT_LOG_EXTENSIONS:
                 files.append(path)
     return sorted(files, key=lambda path: os.path.getmtime(path), reverse=True)[:limit]
 
 
 def _tail_text(path: str, max_chars: int = 6000) -> str:
+    if os.path.splitext(path)[1].lower() not in TEXT_LOG_EXTENSIONS:
+        return t("This file is not a text log and cannot be previewed here.")
     try:
         with open(path, "rb") as file:
             file.seek(0, os.SEEK_END)
             size = file.tell()
             file.seek(max(0, size - max_chars))
-            return file.read().decode("utf-8", errors="replace")
+            content = file.read()
+            if b"\x00" in content:
+                return t("This file is not a text log and cannot be previewed here.")
+            return content.decode("utf-8", errors="replace")
     except Exception as exc:
         return t("Could not read log file: {error}").replace("{error}", str(exc))
 

@@ -10,6 +10,67 @@ from core.utils.safe_file_ops import safe_remove_file, safe_rmtree
 from translations.translations import translate as t
 
 OUTPUT_DIR = "output"
+COOKIE_BROWSER_OPTIONS = ["none", "chrome", "safari", "firefox", "edge", "brave", "chromium"]
+COOKIES_UPLOAD_PATH = ".streamlit/youtube_cookies.txt"
+
+
+def _load_optional_key(key, default):
+    try:
+        return load_key(key)
+    except Exception:
+        return default
+
+
+def _update_optional_key(key, value):
+    try:
+        update_key(key, value)
+    except Exception:
+        pass
+
+
+def _is_netscape_cookies_file(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as file:
+            lines = [line.strip("\n") for line in file.readlines()[:30]]
+    except Exception:
+        return False
+    if any("Netscape HTTP Cookie File" in line for line in lines[:5]):
+        return True
+    for line in lines:
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) >= 7 and parts[1].upper() in {"TRUE", "FALSE"}:
+            return True
+    return False
+
+
+def _is_netscape_cookies_bytes(data):
+    text = data[:8192].decode("utf-8", errors="replace")
+    lines = text.splitlines()[:30]
+    if any("Netscape HTTP Cookie File" in line for line in lines[:5]):
+        return True
+    for line in lines:
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) >= 7 and parts[1].upper() in {"TRUE", "FALSE"}:
+            return True
+    return False
+
+
+def _detect_browser_profiles(browser):
+    if browser != "chrome":
+        return [""]
+    chrome_root = os.path.expanduser("~/Library/Application Support/Google/Chrome")
+    candidates = [""]
+    for profile in ("Default", "Profile 1", "Profile 2", "Profile 3", "Profile 4"):
+        cookies_db = os.path.join(chrome_root, profile, "Cookies")
+        network_cookies_db = os.path.join(chrome_root, profile, "Network", "Cookies")
+        if os.path.exists(cookies_db) or os.path.exists(network_cookies_db):
+            candidates.append(profile)
+    return candidates
+
 
 def download_video_section():
     with st.container(border=True):
@@ -68,14 +129,79 @@ def download_video_section():
                 res_display = st.selectbox(t("Resolution"), options=res_options, index=default_idx)
                 res = res_dict[res_display]
             with st.expander(t("YouTube authentication (optional)"), expanded=False):
-                current_cookies = load_key("youtube.cookies_path")
+                st.caption(t("Use one authentication method: cookies.txt is most reliable; browser cookies are convenient if your browser is logged in."))
+                current_cookies = _load_optional_key("youtube.cookies_path", "")
                 cookies_path = st.text_input(
                     t("cookies.txt path"),
                     value=current_cookies,
                     help=t("If YouTube asks for bot verification, provide exported cookies.txt from a logged-in browser."),
                 )
                 if cookies_path != current_cookies:
-                    update_key("youtube.cookies_path", cookies_path)
+                    _update_optional_key("youtube.cookies_path", cookies_path)
+                cookies_path_valid = False
+                if cookies_path and os.path.exists(cookies_path):
+                    cookies_path_valid = _is_netscape_cookies_file(cookies_path)
+                    if cookies_path_valid:
+                        st.success(t("cookies.txt found."))
+                    else:
+                        st.error(t("cookies.txt exists but is not Netscape format. Please export cookies, not save the robots.txt page."))
+                elif cookies_path:
+                    st.warning(t("cookies.txt path does not exist."))
+
+                uploaded_cookies = st.file_uploader(
+                    t("Upload cookies.txt"),
+                    type=["txt"],
+                    key="youtube_cookies_upload",
+                    help=t("Upload a Netscape-format cookies.txt exported from a logged-in YouTube browser session."),
+                )
+                if uploaded_cookies is not None:
+                    cookie_bytes = uploaded_cookies.getvalue()
+                    if not _is_netscape_cookies_bytes(cookie_bytes):
+                        st.error(t("Uploaded cookies.txt is not Netscape format. Please export cookies, not save the robots.txt page."))
+                        return False
+                    os.makedirs(os.path.dirname(COOKIES_UPLOAD_PATH), exist_ok=True)
+                    with open(COOKIES_UPLOAD_PATH, "wb") as file:
+                        file.write(cookie_bytes)
+                    _update_optional_key("youtube.cookies_path", COOKIES_UPLOAD_PATH)
+                    st.success(
+                        t("cookies.txt saved to {path}").replace(
+                            "{path}", COOKIES_UPLOAD_PATH
+                        )
+                    )
+                    st.rerun()
+
+                current_browser = str(
+                    _load_optional_key("youtube.cookies_from_browser", "none") or "none"
+                ).strip().lower()
+                if current_browser not in COOKIE_BROWSER_OPTIONS:
+                    current_browser = "none"
+                browser = st.selectbox(
+                    t("Read cookies from browser"),
+                    options=COOKIE_BROWSER_OPTIONS,
+                    index=COOKIE_BROWSER_OPTIONS.index(current_browser),
+                    format_func=lambda value: t("None") if value == "none" else value,
+                    help=t("Use this only if the selected browser is logged into YouTube."),
+                )
+                if browser != current_browser:
+                    _update_optional_key("youtube.cookies_from_browser", browser)
+                if browser != "none":
+                    profile_options = _detect_browser_profiles(browser)
+                    current_profile = str(
+                        _load_optional_key("youtube.cookies_browser_profile", "") or ""
+                    ).strip()
+                    if current_profile not in profile_options:
+                        current_profile = ""
+                    selected_profile = st.selectbox(
+                        t("Browser profile"),
+                        options=profile_options,
+                        index=profile_options.index(current_profile),
+                        format_func=lambda value: t("Auto") if value == "" else value,
+                        help=t("Choose the browser profile that is logged into YouTube."),
+                    )
+                    if selected_profile != current_profile:
+                        _update_optional_key("youtube.cookies_browser_profile", selected_profile)
+                    st.info(t("If browser cookies still fail, use a freshly exported cookies.txt instead."))
+                st.caption(t("If bot verification continues, export a fresh cookies.txt after opening youtube.com/robots.txt in the same logged-in browser tab."))
 
             if st.button(
                 t("Download Video"),
@@ -93,6 +219,8 @@ def download_video_section():
                         st.error(
                             t("Download failed. If this is YouTube bot verification, set cookies.txt above or log into YouTube in a local browser and retry.")
                         )
+                        if "Sign in to confirm" in str(e) or "YouTube authentication still failed" in str(e):
+                            st.info(t("For this video, upload a fresh cookies.txt in the YouTube authentication panel, then retry."))
                         st.code(str(e))
                     else:
                         st.rerun()

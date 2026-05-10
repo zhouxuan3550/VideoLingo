@@ -2,6 +2,7 @@ import os,sys
 import glob
 import re
 import subprocess
+from pathlib import Path
 from core.utils import *
 
 
@@ -23,7 +24,44 @@ def _get_cookies_path():
         return ""
 
 
-def _apply_cookie_opts(ydl_opts, cookiefile=None, browser=None):
+def _get_cookies_browser():
+    try:
+        browser = str(load_key("youtube.cookies_from_browser") or "").strip().lower()
+    except Exception:
+        return ""
+    return "" if browser in {"", "none", "off", "false"} else browser
+
+
+def _get_cookies_browser_profile():
+    try:
+        profile = str(load_key("youtube.cookies_browser_profile") or "").strip()
+    except Exception:
+        return ""
+    if profile.lower() in {"", "none", "auto"}:
+        return ""
+    if profile.lower() == "default":
+        return "Default"
+    return profile
+
+
+def _is_netscape_cookies_file(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as file:
+            lines = [line.strip("\n") for line in file.readlines()[:30]]
+    except Exception:
+        return False
+    if any("Netscape HTTP Cookie File" in line for line in lines[:5]):
+        return True
+    for line in lines:
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) >= 7 and parts[1].upper() in {"TRUE", "FALSE"}:
+            return True
+    return False
+
+
+def _apply_cookie_opts(ydl_opts, cookiefile=None, browser=None, profile=None):
     opts = dict(ydl_opts)
     opts.pop("cookiefile", None)
     opts.pop("cookiesfrombrowser", None)
@@ -31,8 +69,56 @@ def _apply_cookie_opts(ydl_opts, cookiefile=None, browser=None):
         opts["cookiefile"] = cookiefile
     if browser:
         # yt-dlp Python API format equals: --cookies-from-browser <browser>
-        opts["cookiesfrombrowser"] = (browser,)
+        opts["cookiesfrombrowser"] = (browser, profile) if profile else (browser,)
     return opts
+
+
+def _unique(items):
+    seen = set()
+    result = []
+    for item in items:
+        marker = item if item is not None else ""
+        if marker in seen:
+            continue
+        seen.add(marker)
+        result.append(item)
+    return result
+
+
+def _detect_browser_profiles(browser):
+    if browser != "chrome" or sys.platform != "darwin":
+        return [None]
+
+    chrome_root = Path.home() / "Library/Application Support/Google/Chrome"
+    profiles = [None]
+    if not chrome_root.exists():
+        return profiles
+
+    for profile_dir in sorted(chrome_root.iterdir()):
+        if not profile_dir.is_dir():
+            continue
+        if profile_dir.name != "Default" and not profile_dir.name.startswith("Profile "):
+            continue
+        if (
+            (profile_dir / "Cookies").exists()
+            or (profile_dir / "Network" / "Cookies").exists()
+        ):
+            profiles.append(profile_dir.name)
+    return profiles
+
+
+def _browser_attempts(configured_browser, configured_profile):
+    preferred = [configured_browser] if configured_browser else []
+    fallback = ["chrome", "chromium", "edge", "brave", "firefox", "safari"]
+    browsers = _unique([browser for browser in preferred + fallback if browser])
+
+    for browser in browsers:
+        if configured_profile and browser == configured_browser:
+            profiles = [configured_profile]
+        else:
+            profiles = _detect_browser_profiles(browser)
+        for profile in _unique(profiles):
+            yield browser, profile
 
 
 def _is_bot_check_error(error):
@@ -143,9 +229,12 @@ def download_video_ytdlp(url, save_path='output', resolution='1080'):
     }
 
     cookies_path = _get_cookies_path()
+    configured_browser = _get_cookies_browser()
+    configured_profile = _get_cookies_browser_profile()
     YoutubeDL = get_youtubedl()
 
     errors = []
+    auth_succeeded = False
 
     def _attempt(name, opts):
         try:
@@ -157,15 +246,40 @@ def download_video_ytdlp(url, save_path='output', resolution='1080'):
             rprint(f"[yellow]Strategy failed [{name}]: {e}[/yellow]")
             return False
 
-    # 1) Try cookie file first if set.
+    # 1) Try explicit authentication choices first if set.
     if cookies_path and os.path.exists(cookies_path):
-        if _attempt("cookiefile", _apply_cookie_opts(base_opts, cookiefile=cookies_path)):
+        if not _is_netscape_cookies_file(cookies_path):
+            errors.append(
+                (
+                    "invalid_cookiefile",
+                    DownloadError(
+                        f"{cookies_path!r} exists but is not a Netscape cookies file. "
+                        "Use a cookies export extension or yt-dlp's cookies-from-browser option; "
+                        "do not save the youtube.com/robots.txt page as cookies.txt."
+                    ),
+                )
+            )
+            rprint(f"[yellow]Configured cookies_path is not a Netscape cookies file: {cookies_path}[/yellow]")
+        elif _attempt("cookiefile", _apply_cookie_opts(base_opts, cookiefile=cookies_path)):
             errors = []
+            auth_succeeded = True
     elif cookies_path:
         rprint(f"[yellow]Configured cookies_path does not exist: {cookies_path}[/yellow]")
 
-    # 2) Try plain download.
-    if errors != [] or not (cookies_path and os.path.exists(cookies_path)):
+    if configured_browser and not auth_succeeded:
+        for browser, profile in _browser_attempts(configured_browser, configured_profile):
+            if browser != configured_browser:
+                continue
+            if _attempt(
+                f"configured_browser:{browser}{':' + profile if profile else ''}",
+                _apply_cookie_opts(base_opts, browser=browser, profile=profile),
+            ):
+                errors = []
+                auth_succeeded = True
+                break
+
+    # 2) Try plain download if no explicit auth succeeded or was provided.
+    if not auth_succeeded and (errors != [] or not (cookies_path and os.path.exists(cookies_path))):
         if _attempt("default", base_opts):
             errors = []
 
@@ -173,15 +287,20 @@ def download_video_ytdlp(url, save_path='output', resolution='1080'):
     if errors:
         bot_related = any(_is_bot_check_error(err) for _, err in errors)
         if bot_related:
-            browsers = ["chrome", "chromium", "edge", "brave", "firefox", "safari"]
-            for browser in browsers:
-                if _attempt(f"browser:{browser}", _apply_cookie_opts(base_opts, browser=browser)):
+            browser_attempts = list(_browser_attempts(configured_browser, configured_profile))
+            for browser, profile in browser_attempts:
+                if _attempt(
+                    f"browser:{browser}{':' + profile if profile else ''}",
+                    _apply_cookie_opts(base_opts, browser=browser, profile=profile),
+                ):
                     errors = []
                     break
             if errors:
-                for browser in browsers:
-                    opts = _with_skip_webpage_args(_apply_cookie_opts(base_opts, browser=browser))
-                    if _attempt(f"browser+skip_webpage:{browser}", opts):
+                for browser, profile in browser_attempts:
+                    opts = _with_skip_webpage_args(
+                        _apply_cookie_opts(base_opts, browser=browser, profile=profile)
+                    )
+                    if _attempt(f"browser+skip_webpage:{browser}{':' + profile if profile else ''}", opts):
                         errors = []
                         break
             if errors and cookies_path and os.path.exists(cookies_path):
@@ -222,12 +341,15 @@ def download_video_ytdlp(url, save_path='output', resolution='1080'):
         help_msg = (
             "YouTube authentication still failed.\n"
             "Suggestions:\n"
-            "1) Export a fresh `youtube.com` cookies.txt from an incognito/private window where you are logged in.\n"
-            "   In same tab, open https://www.youtube.com/robots.txt before exporting cookies.\n"
-            "2) Set the cookies.txt path in the VideoLingo YouTube authentication panel.\n"
-            "3) Close all YouTube tabs after export to avoid cookie rotation.\n"
-            "4) If logs mention EJS/PO Token, ensure network can access GitHub for `remote_components=ejs:github`,\n"
+            "1) Make sure the selected Chrome profile is logged into YouTube, then open https://www.youtube.com/robots.txt once in that same profile.\n"
+            "2) If browser cookies still fail, export a fresh Netscape-format `youtube.com` cookies.txt from that logged-in profile.\n"
+            "3) Set the cookies.txt path in the VideoLingo YouTube authentication panel.\n"
+            "4) Close all YouTube tabs after export to avoid cookie rotation.\n"
+            "5) If logs mention EJS/PO Token, ensure network can access GitHub for `remote_components=ejs:github`,\n"
             "   or install `yt-dlp-ejs` locally.\n"
+            f"Configured browser: {configured_browser or 'none'}\n"
+            f"Configured browser profile: {configured_profile or 'auto'}\n"
+            f"Configured cookies.txt: {cookies_path or 'none'}\n"
             f"Last strategy: {last_name}"
         )
         raise DownloadError(f"{last_error}\n{help_msg}") from last_error

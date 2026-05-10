@@ -49,6 +49,8 @@ ffmpeg_path: ''
 # *Youtube settings
 youtube:
   cookies_path: ''
+  cookies_from_browser: 'safari'
+  cookies_browser_profile: ''
 
 # *Default resolution for downloading YouTube videos [360, 1080, best]
 ytb_resolution: '1080'
