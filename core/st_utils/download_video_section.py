@@ -37,10 +37,15 @@ def download_video_section():
         )
         if video_file:
             st.video(video_file)
+            can_delete_video = st.checkbox(
+                t("Confirm: {action}").replace("{action}", t("Delete and Reselect")),
+                key="delete_video_button_confirm",
+            )
             if st.button(
                 t("Delete and Reselect"),
                 key="delete_video_button",
                 use_container_width=True,
+                disabled=not can_delete_video,
             ):
                 safe_remove_file(video_file)
                 safe_rmtree(OUTPUT_DIR)
@@ -78,17 +83,19 @@ def download_video_section():
                 type="primary",
                 use_container_width=True,
             ):
-                if url:
-                    with st.spinner(t("Downloading video...")):
-                        try:
-                            download_video_ytdlp(url, resolution=res)
-                        except Exception as e:
-                            st.error(
-                                t("Download failed. If this is YouTube bot verification, set cookies.txt above or log into YouTube in a local browser and retry.")
-                            )
-                            st.code(str(e))
-                        else:
-                            st.rerun()
+                if not url:
+                    st.warning(t("Paste a YouTube link before downloading."))
+                    return False
+                with st.spinner(t("Downloading video...")):
+                    try:
+                        download_video_ytdlp(url, resolution=res)
+                    except Exception as e:
+                        st.error(
+                            t("Download failed. If this is YouTube bot verification, set cookies.txt above or log into YouTube in a local browser and retry.")
+                        )
+                        st.code(str(e))
+                    else:
+                        st.rerun()
 
             uploaded_file = st.file_uploader(t("Or upload video"), type=load_key("allowed_video_formats") + load_key("allowed_audio_formats"))
             if uploaded_file:

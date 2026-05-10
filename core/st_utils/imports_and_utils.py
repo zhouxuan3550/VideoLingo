@@ -8,6 +8,7 @@ def download_subtitle_zip_button(
     text: str,
     key: str = "download_subtitles_zip",
     use_container_width: bool = False,
+    file_name: str = "subtitles.zip",
 ):
     zip_buffer = io.BytesIO()
     output_dir = "output"
@@ -25,7 +26,7 @@ def download_subtitle_zip_button(
     st.download_button(
         label=text,
         data=zip_buffer,
-        file_name="subtitles.zip",
+        file_name=file_name,
         mime="application/zip",
         key=key,
         use_container_width=use_container_width,

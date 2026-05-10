@@ -7,6 +7,9 @@ patch_streamlit_connection_error_text()
 import streamlit as st
 import os, sys, time
 import re
+import shutil
+from datetime import datetime
+from ruamel.yaml import YAML
 
 warnings.filterwarnings(
     "ignore",
@@ -25,6 +28,7 @@ from core.st_utils.task_runner import TaskRunner
 from core.utils.config_utils import load_key, update_key
 from core.utils.delete_retry_dubbing import delete_dubbing_files
 from core.utils.onekeycleanup import cleanup
+from core.utils.preflight import run_preflight_checks
 from translations.translations import translate as t
 
 # SET PATH
@@ -47,6 +51,9 @@ st.set_page_config(
 
 SUB_VIDEO = "output/output_sub.mp4"
 DUB_VIDEO = "output/output_dub.mp4"
+CONFIG_PATH = "config.yaml"
+CONFIG_BACKUP_DIR = "history/config_backups"
+LOG_CANDIDATE_DIRS = ("output/log", "output/gpt_log")
 
 
 def _checkpoint(task_context):
@@ -60,6 +67,167 @@ def _file_state(path: str) -> str:
 
 def _status_class(value: str) -> str:
     return "ready" if value == t("Ready") else "pending"
+
+
+def _has_source_video() -> bool:
+    try:
+        from core import _1_ytdlp
+
+        return bool(_1_ytdlp.find_video_files())
+    except Exception:
+        return False
+
+
+def _preflight_errors(checks) -> list:
+    return [check for check in checks if check.status == "error"]
+
+
+def _render_checks(checks, compact: bool = False):
+    icon_by_status = {"ok": "✅", "warning": "⚠️", "error": "❌"}
+    for check in checks:
+        line = f"{icon_by_status.get(check.status, '•')} **{check.name}**: {check.message}"
+        st.caption(line) if compact else st.markdown(line)
+
+
+def _run_and_store_preflight(key: str = "_main_preflight_checks"):
+    checks = run_preflight_checks()
+    st.session_state[key] = checks
+    return checks
+
+
+def _ensure_task_ready(kind: str) -> bool:
+    if kind in {"subtitle", "audio"} and not _has_source_video():
+        st.warning(t("Please add a source video before starting this task."))
+        return False
+    if kind == "audio" and not os.path.exists(SUB_VIDEO):
+        st.warning(t("Please generate subtitles before starting dubbing."))
+        return False
+
+    checks = _run_and_store_preflight()
+    errors = _preflight_errors(checks)
+    if errors:
+        st.error(t("Health check failed. Fix the items below before starting."))
+        _render_checks(errors, compact=True)
+        return False
+    return True
+
+
+def _confirm_danger(label: str, key: str) -> bool:
+    return st.checkbox(
+        t("Confirm: {action}").replace("{action}", label),
+        key=f"{key}_confirm",
+    )
+
+
+def _latest_log_files(limit: int = 8) -> list[str]:
+    files = []
+    for log_dir in LOG_CANDIDATE_DIRS:
+        if not os.path.isdir(log_dir):
+            continue
+        for name in os.listdir(log_dir):
+            path = os.path.join(log_dir, name)
+            if os.path.isfile(path):
+                files.append(path)
+    return sorted(files, key=lambda path: os.path.getmtime(path), reverse=True)[:limit]
+
+
+def _tail_text(path: str, max_chars: int = 6000) -> str:
+    try:
+        with open(path, "rb") as file:
+            file.seek(0, os.SEEK_END)
+            size = file.tell()
+            file.seek(max(0, size - max_chars))
+            return file.read().decode("utf-8", errors="replace")
+    except Exception as exc:
+        return t("Could not read log file: {error}").replace("{error}", str(exc))
+
+
+def _render_main_health_panel():
+    with st.container(border=True):
+        cols = st.columns([2.2, 1])
+        with cols[0]:
+            st.markdown(
+                f"""
+                <div class="vl-result-header">{t("Before You Start")}</div>
+                <div class="vl-muted-note">{t("Run Health Check before long tasks to catch config issues early.")}</div>
+                """,
+                unsafe_allow_html=True,
+            )
+        with cols[1]:
+            if st.button(t("Run Health Check"), key="main_run_preflight", use_container_width=True):
+                _run_and_store_preflight()
+
+        checks = st.session_state.get("_main_preflight_checks", [])
+        if checks:
+            errors = _preflight_errors(checks)
+            if errors:
+                st.error(t("Health check failed. Fix the items below before starting."))
+            else:
+                st.success(t("Health check passed. You are ready to start."))
+            with st.expander(t("Health Check Details"), expanded=bool(errors)):
+                _render_checks(checks)
+
+
+def _render_logs_panel():
+    with st.expander(t("Recent Logs"), expanded=False):
+        files = _latest_log_files()
+        if not files:
+            st.caption(t("No recent logs found."))
+            return
+        selected = st.selectbox(
+            t("Select log file"),
+            options=files,
+            format_func=lambda path: os.path.relpath(path, current_dir),
+            key="recent_log_file",
+        )
+        st.code(_tail_text(selected), language="text")
+
+
+def _render_config_backup_panel():
+    with st.expander(t("Config Backup"), expanded=False):
+        st.caption(t("Config files may contain API keys. Keep exported files private."))
+        if os.path.exists(CONFIG_PATH):
+            with open(CONFIG_PATH, "rb") as file:
+                st.download_button(
+                    t("Export config.yaml"),
+                    data=file.read(),
+                    file_name="videolingo-config.yaml",
+                    mime="application/x-yaml",
+                    key="export_config_yaml",
+                    use_container_width=True,
+                )
+
+        uploaded_config = st.file_uploader(
+            t("Import config.yaml"),
+            type=["yaml", "yml"],
+            key="import_config_yaml",
+        )
+        if uploaded_config is None:
+            return
+
+        if not _confirm_danger(t("Import config.yaml"), "import_config_yaml"):
+            st.warning(t("Confirm the action above to continue."))
+            return
+
+        if st.button(t("Apply imported config"), key="apply_imported_config", use_container_width=True):
+            config_bytes = uploaded_config.getvalue()
+            try:
+                YAML().load(config_bytes.decode("utf-8"))
+            except Exception as exc:
+                st.error(t("Invalid YAML config: {error}").replace("{error}", str(exc)))
+                return
+            os.makedirs(CONFIG_BACKUP_DIR, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            backup_path = os.path.join(CONFIG_BACKUP_DIR, f"config-{stamp}.yaml")
+            shutil.copy2(CONFIG_PATH, backup_path)
+            with open(CONFIG_PATH, "wb") as file:
+                file.write(config_bytes)
+            st.success(
+                t("Config imported. Previous config backed up to {path}").replace(
+                    "{path}", backup_path
+                )
+            )
+            st.rerun()
 
 
 def _render_header():
@@ -265,19 +433,38 @@ def _render_video_download_button(
 def _build_subtitle_download_name(video_path: str) -> str:
     """Build download name like: <original-name>-中英.mp4."""
     default_ext = os.path.splitext(video_path)[1] or ".mp4"
+    original_name = _original_video_stem()
+    if original_name:
+        return f"{original_name}（中英）{default_ext}"
+    return f"字幕视频（中英）{default_ext}"
+
+
+def _original_video_stem() -> str:
     try:
         from core import _1_ytdlp
 
         original_video = _1_ytdlp.find_video_files()
         original_name = os.path.splitext(os.path.basename(original_video))[0]
-        # Normalize separators to readable spaces (no underscore, no hyphen)
         original_name = re.sub(r"[_-]+", " ", original_name)
         original_name = re.sub(r"\s+", " ", original_name).strip()
-        if original_name:
-            return f"{original_name}（中英）{default_ext}"
+        return original_name
     except Exception:
-        pass
-    return f"字幕视频（中英）{default_ext}"
+        return ""
+
+
+def _build_dub_download_name(video_path: str) -> str:
+    default_ext = os.path.splitext(video_path)[1] or ".mp4"
+    original_name = _original_video_stem()
+    if original_name:
+        return f"{original_name}（配音）{default_ext}"
+    return f"配音视频{default_ext}"
+
+
+def _build_subtitle_zip_name() -> str:
+    original_name = _original_video_stem()
+    if original_name:
+        return f"{original_name}（字幕文件）.zip"
+    return "字幕文件.zip"
 
 
 # ─── Task control UI (auto-refreshes every 1s while task is active) ───
@@ -438,6 +625,8 @@ def text_processing_section():
                 _task_control_panel("_text_runner")
             elif runner.is_done:
                 _task_control_panel("_text_runner")
+            elif not _has_source_video():
+                st.info(t("Add a source video in Step 1 to enable subtitle processing."))
             else:
                 if st.button(
                     t("Start Processing Subtitles"),
@@ -445,6 +634,8 @@ def text_processing_section():
                     type="primary",
                     use_container_width=True,
                 ):
+                    if not _ensure_task_ready("subtitle"):
+                        return False
                     steps = _get_text_steps()
                     runner.start(steps)
                     st.rerun()
@@ -468,12 +659,17 @@ def text_processing_section():
                     text=t("Download All Srt Files"),
                     key="download_all_srt_files",
                     use_container_width=True,
+                    file_name=_build_subtitle_zip_name(),
                 )
             with col3:
+                can_archive_text = _confirm_danger(
+                    t("Archive to 'history'"), "cleanup_in_text_processing"
+                )
                 if st.button(
                     t("Archive to 'history'"),
                     key="cleanup_in_text_processing",
                     use_container_width=True,
+                    disabled=not can_archive_text,
                 ):
                     cleanup()
                     st.rerun()
@@ -538,6 +734,8 @@ def audio_processing_section():
                 _task_control_panel("_audio_runner")
             elif runner.is_done:
                 _task_control_panel("_audio_runner")
+            elif not os.path.exists(SUB_VIDEO):
+                st.info(t("Generate subtitles in Step 2 to enable dubbing."))
             else:
                 if st.button(
                     t("Start Audio Processing"),
@@ -545,6 +743,8 @@ def audio_processing_section():
                     type="primary",
                     use_container_width=True,
                 ):
+                    if not _ensure_task_ready("audio"):
+                        return
                     steps = _get_audio_steps()
                     runner.start(steps)
                     st.rerun()
@@ -561,20 +761,29 @@ def audio_processing_section():
                     DUB_VIDEO,
                     t("Download dubbed video"),
                     "download_dubbed_video",
+                    file_name=_build_dub_download_name(DUB_VIDEO),
                 )
             with col2:
+                can_delete_dubbing = _confirm_danger(
+                    t("Delete dubbing files"), "delete_dubbing_files"
+                )
                 if st.button(
                     t("Delete dubbing files"),
                     key="delete_dubbing_files",
                     use_container_width=True,
+                    disabled=not can_delete_dubbing,
                 ):
                     delete_dubbing_files()
                     st.rerun()
             with col3:
+                can_archive_audio = _confirm_danger(
+                    t("Archive to 'history'"), "cleanup_in_audio_processing"
+                )
                 if st.button(
                     t("Archive to 'history'"),
                     key="cleanup_in_audio_processing",
                     use_container_width=True,
+                    disabled=not can_archive_audio,
                 ):
                     cleanup()
                     st.rerun()
@@ -593,6 +802,9 @@ def main():
     _render_header()
     _render_status_overview()
     _render_quick_setup_panel()
+    _render_main_health_panel()
+    _render_logs_panel()
+    _render_config_backup_panel()
     st.markdown('<div class="vl-divider"></div>', unsafe_allow_html=True)
     download_video_section()
     text_processing_section()
