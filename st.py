@@ -17,6 +17,7 @@ warnings.filterwarnings(
     category=UserWarning,
 )
 from core.st_utils.download_video_section import download_video_section
+from core.st_utils.error_display import render_error_box, summarize_error
 from core.st_utils.imports_and_utils import (
     button_style,
     download_subtitle_zip_button,
@@ -540,7 +541,9 @@ def _task_control_panel(runner_key: str):
             st.rerun(scope="app")
 
     elif runner.state == "error":
-        _render_run_panel("error", t("Task error"), runner.error_msg)
+        summary = summarize_error(runner.error_msg, default_title=t("Task error"))
+        _render_run_panel("error", t("Task error"), summary.cause)
+        render_error_box(runner.error_msg, default_title=t("Task error"), key=f"{runner_key}_task")
         if st.button(t("OK"), key=f"{runner_key}_ack_error", use_container_width=True):
             runner.reset()
             st.rerun(scope="app")

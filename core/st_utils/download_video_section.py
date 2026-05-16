@@ -5,6 +5,7 @@ from time import sleep
 
 import streamlit as st
 from core._1_ytdlp import download_video_ytdlp, find_video_files
+from core.st_utils.error_display import render_error_box
 from core.utils import *
 from core.utils.safe_file_ops import safe_remove_file, safe_rmtree
 from translations.translations import translate as t
@@ -216,12 +217,7 @@ def download_video_section():
                     try:
                         download_video_ytdlp(url, resolution=res)
                     except Exception as e:
-                        st.error(
-                            t("Download failed. If this is YouTube bot verification, set cookies.txt above or log into YouTube in a local browser and retry.")
-                        )
-                        if "Sign in to confirm" in str(e) or "YouTube authentication still failed" in str(e):
-                            st.info(t("For this video, upload a fresh cookies.txt in the YouTube authentication panel, then retry."))
-                        st.code(str(e))
+                        render_error_box(e, default_title=t("Download failed"), key="youtube_download")
                     else:
                         st.rerun()
 
