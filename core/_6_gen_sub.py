@@ -1,6 +1,7 @@
 import pandas as pd
 import os
 import re
+from difflib import SequenceMatcher
 from rich.panel import Panel
 from rich.console import Console
 import autocorrect_py as autocorrect
@@ -56,6 +57,38 @@ def show_difference(str1, str2):
     print("Position markers: " + "".join("^" if i in diff_positions else " " for i in range(max(len(str1), len(str2)))))
     print(f"Difference indices: {diff_positions}")
 
+
+def find_fuzzy_span(full_text: str, sentence: str, start_pos: int):
+    """Find a near match close to start_pos for subtitle text that differs slightly from ASR."""
+    sentence_len = len(sentence)
+    if sentence_len < 8:
+        return None
+
+    search_end = min(len(full_text), start_pos + max(800, sentence_len * 20))
+    min_len = max(1, int(sentence_len * 0.65))
+    max_len = max(min_len, int(sentence_len * 1.35) + 2)
+    threshold = 0.82 if sentence_len >= 12 else 0.9
+    best_ratio = 0
+    best_span = None
+
+    for pos in range(start_pos, search_end):
+        max_window_len = min(max_len, len(full_text) - pos)
+        for window_len in range(min_len, max_window_len + 1):
+            candidate = full_text[pos : pos + window_len]
+            ratio = SequenceMatcher(None, sentence, candidate).ratio()
+            if ratio > best_ratio:
+                best_ratio = ratio
+                best_span = (pos, pos + window_len)
+
+    if best_span and best_ratio >= threshold:
+        print(
+            f"⚠️ Using fuzzy timestamp match ({best_ratio:.2f}): "
+            f"{sentence} -> {full_text[best_span[0]:best_span[1]]}"
+        )
+        return best_span
+    return None
+
+
 def get_sentence_timestamps(df_words, df_sentences):
     time_stamp_list = []
     
@@ -74,24 +107,26 @@ def get_sentence_timestamps(df_words, df_sentences):
     for idx, sentence in df_sentences['Source'].items():
         clean_sentence = remove_punctuation(sentence.lower()).replace(" ", "")
         sentence_len = len(clean_sentence)
-        
-        match_found = False
-        while current_pos <= len(full_words_str) - sentence_len:
-            if full_words_str[current_pos:current_pos+sentence_len] == clean_sentence:
-                start_word_idx = position_to_word_idx[current_pos]
-                end_word_idx = position_to_word_idx[current_pos + sentence_len - 1]
-                
-                time_stamp_list.append((
-                    float(df_words['start'][start_word_idx]),
-                    float(df_words['end'][end_word_idx])
-                ))
-                
-                current_pos += sentence_len
-                match_found = True
-                break
-            current_pos += 1
-            
-        if not match_found:
+
+        match_start = full_words_str.find(clean_sentence, current_pos)
+        match_end = match_start + sentence_len if match_start != -1 else -1
+
+        if match_start == -1:
+            fuzzy_span = find_fuzzy_span(full_words_str, clean_sentence, current_pos)
+            if fuzzy_span is not None:
+                match_start, match_end = fuzzy_span
+
+        if match_start != -1:
+            start_word_idx = position_to_word_idx[match_start]
+            end_word_idx = position_to_word_idx[match_end - 1]
+
+            time_stamp_list.append((
+                float(df_words['start'][start_word_idx]),
+                float(df_words['end'][end_word_idx])
+            ))
+
+            current_pos = match_end
+        else:
             print(f"\n⚠️ Warning: No exact match found for sentence: {sentence}")
             show_difference(clean_sentence, 
                           full_words_str[current_pos:current_pos+len(clean_sentence)])

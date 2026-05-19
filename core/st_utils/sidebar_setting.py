@@ -6,6 +6,57 @@ from core.utils import *
 from core.utils.preflight import run_preflight_checks
 
 MANUAL_MODEL_OPTION = "__manual_model__"
+LLM_PROFILE_LABELS = {
+    "xiaomi_mimo": "Xiaomi MiMo",
+    "deepseek": "DeepSeek",
+    "openai": "OpenAI",
+    "openrouter": "OpenRouter",
+    "siliconflow": "SiliconFlow",
+    "ollama": "Ollama",
+    "custom": "Custom Provider",
+}
+LLM_PROFILE_PRESETS = {
+    "xiaomi_mimo": {
+        "base_url": "https://token-plan-sgp.xiaomimimo.com/v1",
+        "models": ["mimo-v2.5"],
+    },
+    "deepseek": {
+        "base_url": "https://api.deepseek.com",
+        "models": ["deepseek-chat", "deepseek-reasoner"],
+    },
+    "openai": {
+        "base_url": "https://api.openai.com/v1",
+        "models": ["gpt-5.2", "gpt-5.4-mini", "gpt-5.4"],
+        "llm_support_json": True,
+    },
+    "openrouter": {
+        "base_url": "https://openrouter.ai/api/v1",
+        "models": [
+            "openai/gpt-5.2",
+            "anthropic/claude-sonnet-4.6",
+            "google/gemini-3-flash",
+            "deepseek/deepseek-v3",
+        ],
+        "llm_support_json": True,
+    },
+    "siliconflow": {
+        "base_url": "https://api.siliconflow.cn/v1",
+        "models": [
+            "deepseek-ai/DeepSeek-V3",
+            "deepseek-ai/DeepSeek-R1",
+            "Qwen/Qwen3-235B-A22B-Instruct-2507",
+        ],
+        "llm_support_json": True,
+    },
+    "ollama": {
+        "base_url": "http://localhost:11434/v1",
+        "models": ["qwen3", "llama3.1", "gemma3"],
+    },
+    "custom": {
+        "base_url": "",
+        "models": [],
+    },
+}
 DEEPSEEK_MODEL_PRESETS = [
     "deepseek-v4-flash",
     "deepseek-v4-pro",
@@ -45,6 +96,13 @@ def config_input(label, key, help=None, placeholder=None):
     return val
 
 
+def _load_optional_key(key, default=None):
+    try:
+        return load_key(key)
+    except Exception:
+        return default
+
+
 def _normalize_base_url(base_url):
     return str(base_url or "").strip().rstrip("/")
 
@@ -75,6 +133,10 @@ def _provider_model_presets(base_url):
     return []
 
 
+def _profile_model_presets(profile_id):
+    return LLM_PROFILE_PRESETS.get(profile_id, {}).get("models", [])
+
+
 def _unique_non_empty(values):
     unique = []
     seen = set()
@@ -98,10 +160,85 @@ def _set_cached_model_list(base_url, models):
     st.session_state["_model_list"] = models
 
 
-def _build_model_options(base_url, current_model, fetched_models):
+def _build_model_options(profile_id, base_url, current_model, fetched_models):
     return _unique_non_empty(
-        _provider_model_presets(base_url) + list(fetched_models or []) + [current_model]
+        _profile_model_presets(profile_id)
+        + _provider_model_presets(base_url)
+        + list(fetched_models or [])
+        + [current_model]
     )
+
+
+def _infer_llm_profile():
+    active_profile = str(_load_optional_key("api.active_profile", "") or "").strip()
+    if active_profile in LLM_PROFILE_LABELS:
+        return active_profile
+
+    base_url = _normalize_base_url(_load_optional_key("api.base_url", "")).lower()
+    if "xiaomimimo.com" in base_url:
+        return "xiaomi_mimo"
+    if "deepseek.com" in base_url:
+        return "deepseek"
+    if "openrouter.ai" in base_url:
+        return "openrouter"
+    if "siliconflow.cn" in base_url:
+        return "siliconflow"
+    if "api.openai.com" in base_url:
+        return "openai"
+    if "localhost:11434" in base_url or "127.0.0.1:11434" in base_url:
+        return "ollama"
+    return "custom"
+
+
+def _load_llm_profile(profile_id):
+    profile = _load_optional_key(f"api.profiles.{profile_id}", {}) or {}
+    if not isinstance(profile, dict):
+        profile = {}
+    preset = LLM_PROFILE_PRESETS.get(profile_id, {})
+    return {
+        "api_key": str(profile.get("api_key", "")),
+        "base_url": str(profile.get("base_url") or preset.get("base_url", "")),
+        "model": str(profile.get("model") or next(iter(preset.get("models", [])), "")),
+        "llm_support_json": bool(
+            profile.get(
+                "llm_support_json",
+                preset.get("llm_support_json", False),
+            )
+        ),
+    }
+
+
+def _safe_update_key(key, value):
+    try:
+        update_key(key, value)
+        return True
+    except Exception:
+        return False
+
+
+def _sync_active_llm_profile(profile_id):
+    profile = _load_llm_profile(profile_id)
+    _safe_update_key("api.active_profile", profile_id)
+    _safe_update_key("api.key", profile["api_key"])
+    _safe_update_key("api.base_url", profile["base_url"])
+    _safe_update_key("api.model", profile["model"])
+    _safe_update_key("api.llm_support_json", profile["llm_support_json"])
+    _set_cached_model_list(profile["base_url"], [])
+
+
+def _save_llm_profile_value(profile_id, field, value):
+    profile_key = f"api.profiles.{profile_id}.{field}"
+    _safe_update_key(profile_key, value)
+    if profile_id == _infer_llm_profile():
+        global_key_by_field = {
+            "api_key": "api.key",
+            "base_url": "api.base_url",
+            "model": "api.model",
+            "llm_support_json": "api.llm_support_json",
+        }
+        global_key = global_key_by_field.get(field)
+        if global_key:
+            _safe_update_key(global_key, value)
 
 
 def _render_preflight_checks():
@@ -156,15 +293,39 @@ def page_setting():
     #     config_input(t("Cookies Path"), "youtube.cookies_path")
 
     with st.expander(t("LLM Configuration"), expanded=False):
-        config_input(t("API_KEY"), "api.key", placeholder=t("Enter your API key"))
-        config_input(
-            t("BASE_URL"),
-            "api.base_url",
-            help=t("Openai format, will add /v1/chat/completions automatically"),
+        profile_ids = list(LLM_PROFILE_LABELS.keys())
+        active_profile = _infer_llm_profile()
+        selected_profile = st.selectbox(
+            t("LLM Provider"),
+            options=profile_ids,
+            index=profile_ids.index(active_profile),
+            format_func=lambda profile_id: t(LLM_PROFILE_LABELS[profile_id]),
         )
+        if selected_profile != active_profile:
+            _sync_active_llm_profile(selected_profile)
+            st.rerun()
 
-        base_url = load_key("api.base_url")
-        api_key = load_key("api.key")
+        profile = _load_llm_profile(selected_profile)
+        api_key = st.text_input(
+            t("API_KEY"),
+            value=profile["api_key"],
+            placeholder=t("Enter your API key"),
+            key=f"llm_api_key_{selected_profile}",
+        )
+        if api_key != profile["api_key"]:
+            _save_llm_profile_value(selected_profile, "api_key", api_key)
+            profile["api_key"] = api_key
+
+        base_url = st.text_input(
+            t("BASE_URL"),
+            value=profile["base_url"],
+            help=t("Openai format, will add /v1/chat/completions automatically"),
+            key=f"llm_base_url_{selected_profile}",
+        )
+        if base_url != profile["base_url"]:
+            _save_llm_profile_value(selected_profile, "base_url", base_url)
+            _set_cached_model_list(base_url, [])
+            profile["base_url"] = base_url
 
         if st.button(t("Fetch Model List"), key="fetch_models", use_container_width=True):
             with st.spinner(t("Fetching models...")):
@@ -181,8 +342,9 @@ def page_setting():
                         icon="❌",
                     )
 
-        current_model = str(load_key("api.model") or "").strip()
+        current_model = str(profile["model"] or "").strip()
         model_options = _build_model_options(
+            selected_profile,
             base_url,
             current_model,
             _get_cached_model_list(base_url),
@@ -199,10 +361,10 @@ def page_setting():
             format_func=lambda option: (
                 t("Custom Model") if option == MANUAL_MODEL_OPTION else option
             ),
-            label_visibility="collapsed",
+            key=f"llm_model_{selected_profile}",
         )
         if chosen_model != MANUAL_MODEL_OPTION and chosen_model != current_model:
-            update_key("api.model", chosen_model)
+            _save_llm_profile_value(selected_profile, "model", chosen_model)
             st.rerun()
 
         if chosen_model == MANUAL_MODEL_OPTION:
@@ -210,10 +372,10 @@ def page_setting():
                 t("Custom Model"),
                 value=current_model if current_model not in model_options else "",
                 placeholder=t("Search or enter model name"),
-                label_visibility="collapsed",
+                key=f"llm_custom_model_{selected_profile}",
             ).strip()
             if custom_model and custom_model != current_model:
-                update_key("api.model", custom_model)
+                _save_llm_profile_value(selected_profile, "model", custom_model)
 
         if st.button("📡 " + t("Check API"), key="api", use_container_width=True):
             with st.spinner(t("Check API") + "..."):
@@ -224,11 +386,16 @@ def page_setting():
             )
         llm_support_json = st.toggle(
             t("LLM JSON Format Support"),
-            value=load_key("api.llm_support_json"),
+            value=profile["llm_support_json"],
             help=t("Enable if your LLM supports JSON mode output"),
+            key=f"llm_support_json_{selected_profile}",
         )
-        if llm_support_json != load_key("api.llm_support_json"):
-            update_key("api.llm_support_json", llm_support_json)
+        if llm_support_json != profile["llm_support_json"]:
+            _save_llm_profile_value(
+                selected_profile,
+                "llm_support_json",
+                llm_support_json,
+            )
             st.rerun()
     with st.expander(t("Subtitles Settings"), expanded=False):
         st.caption(t("Change common subtitle settings in Production Setup."))

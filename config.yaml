@@ -11,10 +11,47 @@ display_language: "zh-CN"
 
 # API settings
 api:
-  key: 'tp-st2xlsmub5lorbcchf71gvqkucklki6uvqj2gacd7785qntd'
-  base_url: 'https://token-plan-sgp.xiaomimimo.com/v1'
-  model: 'mimo-v2.5'
+  key: 'sk-146f79325da94e64a0513df2c8a564df'
+  base_url: 'https://api.deepseek.com/v1'
+  model: 'deepseek-v4-flash'
   llm_support_json: false
+  active_profile: 'deepseek'
+  profiles:
+    xiaomi_mimo:
+      api_key: 'tp-st2xlsmub5lorbcchf71gvqkucklki6uvqj2gacd7785qntd'
+      base_url: 'https://token-plan-sgp.xiaomimimo.com/v1'
+      model: 'mimo-v2.5'
+      llm_support_json: false
+    deepseek:
+      api_key: 'sk-146f79325da94e64a0513df2c8a564df'
+      base_url: 'https://api.deepseek.com/v1'
+      model: 'deepseek-v4-flash'
+      llm_support_json: false
+    openai:
+      api_key: ''
+      base_url: 'https://api.openai.com/v1'
+      model: 'gpt-5.2'
+      llm_support_json: true
+    openrouter:
+      api_key: ''
+      base_url: 'https://openrouter.ai/api/v1'
+      model: 'openai/gpt-5.2'
+      llm_support_json: true
+    siliconflow:
+      api_key: ''
+      base_url: 'https://api.siliconflow.cn/v1'
+      model: 'deepseek-ai/DeepSeek-V3'
+      llm_support_json: true
+    ollama:
+      api_key: 'ollama'
+      base_url: 'http://localhost:11434/v1'
+      model: 'qwen3'
+      llm_support_json: false
+    custom:
+      api_key: ''
+      base_url: ''
+      model: ''
+      llm_support_json: false
 # *Number of LLM multi-threaded accesses, set to 1 if using local LLM
 max_workers: 4
 

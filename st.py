@@ -52,6 +52,7 @@ st.set_page_config(
 
 SUB_VIDEO = "output/output_sub.mp4"
 DUB_VIDEO = "output/output_dub.mp4"
+UPLOADED_SOURCE_SUBTITLE = "output/input_subtitle.srt"
 CONFIG_PATH = "config.yaml"
 CONFIG_BACKUP_DIR = "history/config_backups"
 LOG_CANDIDATE_DIRS = ("output/log", "output/gpt_log")
@@ -91,13 +92,17 @@ def _render_checks(checks, compact: bool = False):
         st.caption(line) if compact else st.markdown(line)
 
 
-def _run_and_store_preflight(key: str = "_main_preflight_checks"):
-    checks = run_preflight_checks()
+def _run_and_store_preflight(
+    key: str = "_main_preflight_checks",
+    include_asr: bool = True,
+    include_tts: bool = True,
+):
+    checks = run_preflight_checks(include_asr=include_asr, include_tts=include_tts)
     st.session_state[key] = checks
     return checks
 
 
-def _ensure_task_ready(kind: str) -> bool:
+def _ensure_task_ready(kind: str, include_asr: bool = True) -> bool:
     if kind in {"subtitle", "audio"} and not _has_source_video():
         st.warning(t("Please add a source video before starting this task."))
         return False
@@ -105,7 +110,10 @@ def _ensure_task_ready(kind: str) -> bool:
         st.warning(t("Please generate subtitles before starting dubbing."))
         return False
 
-    checks = _run_and_store_preflight()
+    checks = _run_and_store_preflight(
+        include_asr=include_asr if kind == "subtitle" else False,
+        include_tts=kind == "audio",
+    )
     errors = _preflight_errors(checks)
     if errors:
         st.error(t("Health check failed. Fix the items below before starting."))
@@ -147,32 +155,6 @@ def _tail_text(path: str, max_chars: int = 6000) -> str:
             return content.decode("utf-8", errors="replace")
     except Exception as exc:
         return t("Could not read log file: {error}").replace("{error}", str(exc))
-
-
-def _render_main_health_panel():
-    with st.container(border=True):
-        cols = st.columns([2.2, 1])
-        with cols[0]:
-            st.markdown(
-                f"""
-                <div class="vl-result-header">{t("Before You Start")}</div>
-                <div class="vl-muted-note">{t("Run Health Check before long tasks to catch config issues early.")}</div>
-                """,
-                unsafe_allow_html=True,
-            )
-        with cols[1]:
-            if st.button(t("Run Health Check"), key="main_run_preflight", use_container_width=True):
-                _run_and_store_preflight()
-
-        checks = st.session_state.get("_main_preflight_checks", [])
-        if checks:
-            errors = _preflight_errors(checks)
-            if errors:
-                st.error(t("Health check failed. Fix the items below before starting."))
-            else:
-                st.success(t("Health check passed. You are ready to start."))
-            with st.expander(t("Health Check Details"), expanded=bool(errors)):
-                _render_checks(checks)
 
 
 def _render_logs_panel():
@@ -552,9 +534,85 @@ def _task_control_panel(runner_key: str):
 # ─── Text processing ───
 
 
-def _get_text_steps():
+def _text_step_labels(use_uploaded_subtitles: bool = False) -> list[str]:
+    if use_uploaded_subtitles:
+        return [
+            t("Import uploaded SRT subtitles"),
+            t("Summarization and multi-step translation"),
+            t("Cutting and aligning long subtitles"),
+            t("Generating timeline and subtitles"),
+            t("Merging subtitles into the video"),
+        ]
+    return [
+        t("WhisperX word-level transcription"),
+        t("Sentence segmentation using NLP and LLM"),
+        t("Summarization and multi-step translation"),
+        t("Cutting and aligning long subtitles"),
+        t("Generating timeline and subtitles"),
+        t("Merging subtitles into the video"),
+    ]
+
+
+def _clear_subtitle_pipeline_outputs():
+    from core.utils.models import (
+        _2_CLEANED_CHUNKS,
+        _3_1_SPLIT_BY_NLP,
+        _3_2_SPLIT_BY_MEANING,
+        _4_1_TERMINOLOGY,
+        _4_2_TRANSLATION,
+        _5_REMERGED,
+        _5_SPLIT_SUB,
+    )
+
+    output_files = [
+        _2_CLEANED_CHUNKS,
+        _3_1_SPLIT_BY_NLP,
+        _3_2_SPLIT_BY_MEANING,
+        _4_1_TERMINOLOGY,
+        _4_2_TRANSLATION,
+        _5_SPLIT_SUB,
+        _5_REMERGED,
+        SUB_VIDEO,
+        "output/src.srt",
+        "output/trans.srt",
+        "output/src_trans.srt",
+        "output/trans_src.srt",
+        "output/audio/src_subs_for_audio.srt",
+        "output/audio/trans_subs_for_audio.srt",
+    ]
+    for path in output_files:
+        if os.path.exists(path):
+            os.remove(path)
+
+
+def _save_uploaded_source_subtitle(uploaded_subtitle) -> None:
+    os.makedirs(os.path.dirname(UPLOADED_SOURCE_SUBTITLE), exist_ok=True)
+    with open(UPLOADED_SOURCE_SUBTITLE, "wb") as file:
+        file.write(uploaded_subtitle.getbuffer())
+
+
+def _get_text_steps(use_uploaded_subtitles: bool = False):
     """Return the subtitle processing steps as (label, callable) list."""
-    from core import _2_asr, _7_sub_into_vid
+    from core import _7_sub_into_vid
+
+    if use_uploaded_subtitles:
+        return [
+            (t("Import uploaded SRT subtitles"), _run_uploaded_subtitle_import),
+            (
+                t("Summarization and multi-step translation"),
+                _run_summary_translate_steps,
+            ),
+            (
+                t("Cutting and aligning long subtitles"),
+                _run_subtitle_align_steps,
+            ),
+            (
+                t("Merging subtitles into the video"),
+                _7_sub_into_vid.merge_subtitles_to_video,
+            ),
+        ]
+
+    from core import _2_asr
 
     steps = [
         (t("WhisperX word-level transcription"), _2_asr.transcribe),
@@ -576,6 +634,13 @@ def _get_text_steps():
         ),
     ]
     return steps
+
+
+def _run_uploaded_subtitle_import(task_context=None):
+    from core.subtitle_import import import_srt_as_transcript
+
+    import_srt_as_transcript(UPLOADED_SOURCE_SUBTITLE)
+    _checkpoint(task_context)
 
 
 def _run_text_split_steps(task_context=None):
@@ -604,19 +669,13 @@ def _run_subtitle_align_steps(task_context=None):
 
 def text_processing_section():
     runner = TaskRunner.get(st.session_state, "_text_runner")
+    use_uploaded_subtitles = st.session_state.get("text_subtitle_source") == "upload_srt"
 
     with st.container(border=True):
         _render_step_intro(
             t("Step 2"),
             t("Translate and Generate Subtitles"),
-            [
-                t("WhisperX word-level transcription"),
-                t("Sentence segmentation using NLP and LLM"),
-                t("Summarization and multi-step translation"),
-                t("Cutting and aligning long subtitles"),
-                t("Generating timeline and subtitles"),
-                t("Merging subtitles into the video"),
-            ],
+            _text_step_labels(use_uploaded_subtitles),
             t("Ready")
             if os.path.exists(SUB_VIDEO)
             else t("In progress")
@@ -637,15 +696,45 @@ def text_processing_section():
             elif not _has_source_video():
                 st.info(t("Add a source video in Step 1 to enable subtitle processing."))
             else:
+                subtitle_source = st.radio(
+                    t("Subtitle source"),
+                    options=["transcribe", "upload_srt"],
+                    format_func=lambda value: t("Use existing SRT subtitles")
+                    if value == "upload_srt"
+                    else t("Transcribe video with WhisperX"),
+                    key="text_subtitle_source",
+                    horizontal=True,
+                )
+                use_uploaded_subtitles = subtitle_source == "upload_srt"
+                uploaded_subtitle = None
+                if use_uploaded_subtitles:
+                    uploaded_subtitle = st.file_uploader(
+                        t("Upload source subtitle (.srt)"),
+                        type=["srt"],
+                        key="source_srt_file",
+                        help=t("Upload the subtitles you already have. VideoLingo will skip WhisperX and translate these lines."),
+                    )
+
+                button_label = (
+                    t("Start Translating Uploaded Subtitles")
+                    if use_uploaded_subtitles
+                    else t("Start Processing Subtitles")
+                )
                 if st.button(
-                    t("Start Processing Subtitles"),
+                    button_label,
                     key="text_processing_button",
                     type="primary",
                     use_container_width=True,
                 ):
-                    if not _ensure_task_ready("subtitle"):
+                    if use_uploaded_subtitles and uploaded_subtitle is None:
+                        st.warning(t("Please upload a source SRT subtitle file before starting."))
                         return False
-                    steps = _get_text_steps()
+                    if not _ensure_task_ready("subtitle", include_asr=not use_uploaded_subtitles):
+                        return False
+                    if use_uploaded_subtitles:
+                        _clear_subtitle_pipeline_outputs()
+                        _save_uploaded_source_subtitle(uploaded_subtitle)
+                    steps = _get_text_steps(use_uploaded_subtitles=use_uploaded_subtitles)
                     runner.start(steps)
                     st.rerun()
         else:
@@ -807,13 +896,12 @@ def main():
     with st.sidebar:
         st.image("docs/logo.png", width=300)
         page_setting()
+        _render_logs_panel()
+        _render_config_backup_panel()
         st.markdown(give_star_button, unsafe_allow_html=True)
     _render_header()
     _render_status_overview()
     _render_quick_setup_panel()
-    _render_main_health_panel()
-    _render_logs_panel()
-    _render_config_backup_panel()
     st.markdown('<div class="vl-divider"></div>', unsafe_allow_html=True)
     download_video_section()
     text_processing_section()

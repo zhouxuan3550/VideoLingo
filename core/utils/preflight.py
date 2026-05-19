@@ -146,11 +146,12 @@ def _check_tts(checks: list[PreflightCheck]) -> None:
         _add(checks, f"{method}.auth_mode", auth_mode in {"x-api-key", "bearer"}, auth_mode)
 
 
-def run_preflight_checks() -> list[PreflightCheck]:
+def run_preflight_checks(include_asr: bool = True, include_tts: bool = True) -> list[PreflightCheck]:
     checks: list[PreflightCheck] = []
     _check_ffmpeg(checks)
     _check_llm(checks)
-    _check_asr(checks)
-    _check_tts(checks)
+    if include_asr:
+        _check_asr(checks)
+    if include_tts:
+        _check_tts(checks)
     return checks
-
